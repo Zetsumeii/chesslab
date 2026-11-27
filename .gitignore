@@ -1,0 +1,24 @@
+# Build output
+/bin/
+/web/dist/
+/web/node_modules/
+
+# Local config and data
+/config.toml
+*.db
+*.db-wal
+*.db-shm
+
+# Engines and neural network weights (installed separately)
+/engines/
+*.pb
+*.pb.gz
+*.onnx
+*.nnue
+
+# Editors / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+.claude/settings.local.json

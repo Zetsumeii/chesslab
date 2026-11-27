@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chess Lab</title>
+  </head>
+  <body>
+    <main class="layout">
+      <div class="board-wrap">
+        <div id="board"></div>
+        <div id="promotion" class="promotion" hidden></div>
+      </div>
+      <aside class="side">
+        <div class="controls">
+          <button id="btn-undo" title="Undo (Backspace)">Undo</button>
+          <button id="btn-flip" title="Flip board (f)">Flip</button>
+          <button id="btn-reset" title="New game">Reset</button>
+        </div>
+        <p id="status" class="status"></p>
+        <ol id="moves" class="moves"></ol>
+        <label class="fen">FEN <input id="fen" spellcheck="false" title="Paste a FEN and press Enter" /></label>
+        <p id="server" class="server">server: …</p>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

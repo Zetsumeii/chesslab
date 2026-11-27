@@ -1,0 +1,143 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f4f4f2;
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --panel: #ffffff;
+  --border: #d6d6d2;
+  --accent: #2f6fde;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161512;
+    --fg: #d8d8d4;
+    --muted: #8a8a86;
+    --panel: #22211d;
+    --border: #3a3935;
+    --accent: #5c95f0;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.layout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px;
+  align-items: flex-start;
+}
+
+.board-wrap {
+  position: relative;
+  width: min(92vmin, 720px);
+  aspect-ratio: 1;
+}
+
+#board {
+  width: 100%;
+  height: 100%;
+}
+
+.promotion {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgb(0 0 0 / 45%);
+  z-index: 10;
+}
+
+.promotion[hidden] {
+  display: none;
+}
+
+.promotion button {
+  width: 72px;
+  height: 72px;
+  font-size: 48px;
+  line-height: 1;
+}
+
+.side {
+  flex: 1 1 280px;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.controls {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  font: inherit;
+  padding: 4px 12px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+.status {
+  margin: 0;
+  font-weight: 600;
+}
+
+.moves {
+  margin: 0;
+  padding: 8px 8px 8px 40px;
+  min-height: 120px;
+  max-height: 40vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.moves .current {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.fen {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.fen input {
+  font: 12px ui-monospace, monospace;
+  padding: 4px 6px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.server {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}

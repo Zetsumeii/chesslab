@@ -1,0 +1,54 @@
+# Chess Lab configuration.
+# Copy this file to config.toml (which is git-ignored) and adjust the paths.
+
+[server]
+# Must be a loopback address: the server has no authentication.
+addr = "127.0.0.1:8080"
+
+[database]
+# SQLite file, created on first run. Relative paths are relative to the
+# directory you start chesslab from.
+path = "chesslab.db"
+
+# Engines are used from phase 2 on. Any UCI engine works; declare one
+# [[engines]] block per engine. Engines are not bundled: see the README.
+#
+#   id           short unique id (a-z, 0-9, '_', '-')
+#   path         engine binary (absolute path, or a name found in $PATH)
+#   arrow_color  #rrggbb color of the engine's arrows
+#   limit_type   depth | movetime (ms) | nodes | infinite
+#   limit_value  value for limit_type (ignored for infinite)
+#   multipv      number of lines (1-10)
+#   threads      0 = engine default
+#   hash_mb      0 = engine default
+#   extra_options  any other UCI option, sent as "setoption name K value V"
+
+[[engines]]
+id = "sf"
+name = "Stockfish"
+path = "stockfish"
+enabled = true
+arrow_color = "#15781b"
+limit_type = "depth"
+limit_value = 24
+multipv = 3
+threads = 2
+hash_mb = 256
+
+[[engines]]
+id = "lc0"
+name = "Leela"
+path = "lc0"
+enabled = false
+arrow_color = "#882020"
+# For lc0, "depth" doesn't mean the same as for Stockfish: limit by nodes or time.
+limit_type = "nodes"
+limit_value = 10000
+multipv = 3
+threads = 2
+
+[engines.extra_options]
+# Network weights are downloaded separately (see the README).
+WeightsFile = "/path/to/lc0-network.pb.gz"
+# GPU backend if available (e.g. "cuda-auto", "opencl"), otherwise "eigen" or "blas" (CPU, slow).
+Backend = "eigen"
