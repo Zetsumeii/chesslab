@@ -24,6 +24,11 @@
   box-sizing: border-box;
 }
 
+/* The hidden attribute must win over display rules below. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -706,4 +711,123 @@ dialog.games {
 
 .game-row button.icon {
   margin-left: auto;
+}
+
+/* Mode tabs */
+.modes {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modes button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 4px 12px;
+  color: var(--muted);
+}
+
+.modes button.active {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+/* Repertoire panel */
+.rep-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.rep-top,
+.rep-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.rep-top select {
+  flex: 1;
+  min-width: 140px;
+  font: inherit;
+  padding: 3px 4px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.rep-actions .check {
+  margin-right: auto;
+  font-size: 13px;
+}
+
+.rep-info,
+.rep-msg {
+  margin: 0;
+  font-size: 13px;
+}
+
+.rep-msg {
+  color: var(--muted);
+}
+
+.rep-msg:empty {
+  display: none;
+}
+
+.rep-moves {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rep-moves li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.rep-moves button.san {
+  min-width: 64px;
+  text-align: left;
+  font-weight: 600;
+  border-left: 4px solid #7a7a7a;
+}
+
+.rep-moves li.main button.san {
+  border-left-color: #1f5fd6;
+}
+
+.rep-moves li.alt button.san {
+  border-left-color: #8fb0ea;
+}
+
+.rep-moves .comment {
+  flex: 1;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+dialog.settings textarea {
+  font: 12px ui-monospace, monospace;
+  padding: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }

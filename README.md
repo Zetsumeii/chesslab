@@ -33,7 +33,14 @@ Early development. Working today:
   announces (e.g. lc0's `Backend`). Changes apply immediately, without restarting the engine. A
   warning shows when the enabled engines use more threads than you have CPU cores.
 
-Coming next: opening repertoires (building, then review).
+- **Opening repertoires** (Repertoire tab, key `r`): create White or Black repertoires, add
+  moves by playing them on the board ("Add the moves I play") or by importing a PGN with all its
+  variations. The repertoire is a graph of positions, so transpositions are shared. The explorer
+  lists the repertoire moves from the current position (your main move, alternatives, prepared
+  replies) with arrows on the board; mark a main move, comment moves, or delete a branch (lines
+  still reachable through a transposition are kept). Engine analysis keeps working while you build.
+
+Coming next: repertoire review (random positions and random lines).
 
 ## Usage
 
@@ -45,6 +52,7 @@ Play moves by dragging pieces. Analysis restarts on every new position.
 | Home / ↑, End / ↓ | start / end of the game |
 | Backspace | take back (inside a loaded game: step back) |
 | o | open a game |
+| r | switch between Analysis and Repertoire |
 | f | flip the board |
 | a | toggle engine analysis |
 | 1-9 | turn engine 1-9 on or off (in panel order) |
@@ -143,6 +151,7 @@ internal/uci/       generic UCI client (one engine process per client)
 internal/engine/    engine definitions and registry, process lifecycle (auto-restart, live settings)
 internal/analysis/  live analysis, analysis cache, full-game analysis jobs, info throttling
 internal/importer/  Lichess and Chess.com game fetching
+internal/repertoire/ repertoire rules: user moves, validation, branch deletion
 internal/store/     SQLite, embedded migrations, queries
 testdata/fakeengine fake UCI engine used by the tests
 web/                TypeScript + Vite frontend (chessground board, chessops rules)

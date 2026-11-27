@@ -1,4 +1,5 @@
 import type { Api } from '@lichess-org/chessground/api';
+import type { DrawShape } from '@lichess-org/chessground/draw';
 import { computeShapes, engineBrushes } from './arrows';
 import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent } from './format';
 import type { EngineView, InfoMsg, LiveMsg } from './protocol';
@@ -43,6 +44,7 @@ export class AnalysisPanel {
   private frame = 0;
   private mainId: string | undefined;
   private message = '';
+  private extraShapes: DrawShape[] = [];
   private readonly header = h('div', 'engines-header');
   private readonly mainSelect = h('select');
   private readonly warning = h('p', 'warning');
@@ -64,6 +66,12 @@ export class AnalysisPanel {
     });
     this.header.append(label);
     root.replaceChildren(this.header, this.warning, this.messageEl, this.list);
+  }
+
+  /** Arrows drawn under the engine arrows (e.g. repertoire moves). */
+  setExtraShapes(shapes: DrawShape[]): void {
+    this.extraShapes = shapes;
+    this.schedule();
   }
 
   /** True when at least one engine is enabled. */
@@ -188,7 +196,8 @@ export class AnalysisPanel {
   private render(): void {
     this.frame = 0;
     const active = [...this.engines.values()].filter((e) => e.def.enabled);
-    this.cg.setAutoShapes(computeShapes(active.map((e) => ({ id: e.def.id, color: e.def.arrow_color, lines: e.lines }))));
+    const engineShapes = computeShapes(active.map((e) => ({ id: e.def.id, color: e.def.arrow_color, lines: e.lines })));
+    this.cg.setAutoShapes([...this.extraShapes, ...engineShapes]);
     for (const e of active) if (e.dirty) this.renderEngine(e);
     this.renderBar();
     this.messageEl.textContent = this.message;

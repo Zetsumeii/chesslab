@@ -1,0 +1,107 @@
+package repertoire
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Zetsumeii/chesslab/internal/store"
+)
+
+// mv builds a move between abstract positions; Branch only looks at keys.
+func mv(from, uci, to string) store.RepMove {
+	return store.RepMove{FromKey: from, UCI: uci, ToKey: to}
+}
+
+func names(ms []store.RepMove) string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.UCI)
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+func TestBranch(t *testing.T) {
+	// root --a--> A --b--> B --c--> C
+	//   \                    ^
+	//    --x--> X --y--------+     (transposition into B)
+	//            \--z--> Z
+	graph := []store.RepMove{
+		mv("root", "a", "A"), mv("A", "b", "B"), mv("B", "c", "C"),
+		mv("root", "x", "X"), mv("X", "y", "B"), mv("X", "z", "Z"), mv("Z", "w", "W"),
+	}
+	tests := []struct {
+		name  string
+		moves []store.RepMove
+		from  string
+		uci   string
+		want  string
+	}{
+		{"leaf", graph, "B", "c", "c"},
+		{"subtree, transposition kept", graph, "root", "a", "a b"},
+		{"subtree with only path", graph, "X", "z", "w z"},
+		{"root move deletes what only it reaches", graph, "root", "x", "w x y z"},
+		{"missing move", graph, "root", "q", ""},
+		{
+			// The standard start is always a root, even when a line comes back to it.
+			"cycle through the initial position",
+			[]store.RepMove{mv(InitialKey, "g1f3", "N"), mv("N", "g8f6", "NN"), mv("NN", "f3g1", "NNb"), mv("NNb", "f6g8", InitialKey), mv(InitialKey, "e2e4", "E")},
+			"N", "g8f6", "f3g1 f6g8 g8f6",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := names(Branch(tt.moves, tt.from, tt.uci)); got != tt.want {
+				t.Errorf("Branch = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrepare(t *testing.T) {
+	afterE4 := "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+	afterE5 := "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -"
+	ok := []store.RepMove{
+		{FromKey: InitialKey, UCI: "e2e4", SAN: "e4", ToKey: afterE4},
+		{FromKey: afterE4, UCI: "e7e5", SAN: "e5", ToKey: afterE5, Comment: "solid"},
+	}
+	got, err := Prepare("white", ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got[0].IsUserMove || got[1].IsUserMove || got[1].Comment != "solid" {
+		t.Errorf("white repertoire: %+v", got)
+	}
+	got, _ = Prepare("black", ok)
+	if got[0].IsUserMove || !got[1].IsUserMove {
+		t.Errorf("black repertoire: %+v", got)
+	}
+
+	bad := []struct {
+		name string
+		m    store.RepMove
+	}{
+		{"key with counters", store.RepMove{FromKey: InitialKey + " 0 1", UCI: "e2e4", SAN: "e4", ToKey: afterE4}},
+		{"bad to key", store.RepMove{FromKey: InitialKey, UCI: "e2e4", SAN: "e4", ToKey: "x"}},
+		{"bad uci", store.RepMove{FromKey: InitialKey, UCI: "e2e9", SAN: "e4", ToKey: afterE4}},
+		{"bad san", store.RepMove{FromKey: InitialKey, UCI: "e2e4", SAN: "<b>", ToKey: afterE4}},
+		{"newline in key", store.RepMove{FromKey: InitialKey + "\n", UCI: "e2e4", SAN: "e4", ToKey: afterE4}},
+		{"long comment", store.RepMove{FromKey: InitialKey, UCI: "e2e4", SAN: "e4", ToKey: afterE4, Comment: strings.Repeat("x", 2001)}},
+	}
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Prepare("white", []store.RepMove{tt.m}); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+	if _, err := Prepare("white", nil); err == nil {
+		t.Error("accepted an empty batch")
+	}
+	for _, san := range []string{"O-O", "O-O-O", "exd8=Q+", "Nbd7", "Qxh7#", "e4"} {
+		if !sanPattern.MatchString(san) {
+			t.Errorf("SAN %q rejected", san)
+		}
+	}
+}

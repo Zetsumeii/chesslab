@@ -130,6 +130,7 @@ var settingKeys = map[string]bool{
 	"thresholds":    true, // annotation thresholds (JSON)
 	"lichess_user":  true, // last fetched usernames
 	"chesscom_user": true,
+	"repertoire":    true, // last opened repertoire
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -175,15 +176,27 @@ func (s *Server) putSetting(w http.ResponseWriter, r *http.Request) {
 
 const maxBody = 64 << 10
 
+// decodeJSONLenient is decodeJSON without rejecting unknown fields (for
+// payloads mirroring server-side types).
+func decodeJSONLenient(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	return decodeBody(w, r, v, limit, false)
+}
+
 // decodeJSON reads a JSON request body. Requiring the JSON content type
 // also means browsers can't send it cross-site without a CORS preflight.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	return decodeBody(w, r, v, limit, true)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any, limit int64, strict bool) bool {
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "want application/json")
 		return false
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	dec.DisallowUnknownFields()
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return false

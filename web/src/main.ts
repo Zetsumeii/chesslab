@@ -16,6 +16,8 @@ import { metaOf, parseGames, toPgn } from './pgn';
 import type { EnginesResponse, EngineView, Eval, GameAnalysis, JobMsg, LimitType, SavedGame } from './protocol';
 import { openEngineSettings, setEnabled } from './settings';
 import { AnalysisSocket } from './socket';
+import { type Color, REP_BRUSHES, lineMoves } from './repertoire';
+import { RepertoirePanel } from './reppanel';
 
 /** Delay before analyzing a position, so fast navigation doesn't spam engines. */
 const ANALYZE_DEBOUNCE_MS = 100;
@@ -38,6 +40,9 @@ const ui = {
   evalbar: el<HTMLDivElement>('evalbar'),
   analysisOn: el<HTMLInputElement>('analysis-on'),
   graph: el<HTMLDivElement>('graph'),
+  repContainer: el<HTMLDivElement>('rep-container'),
+  modeAnalysis: el<HTMLButtonElement>('mode-analysis'),
+  modeRep: el<HTMLButtonElement>('mode-rep'),
   mainlineBtn: el<HTMLButtonElement>('btn-mainline'),
   jobStart: el<HTMLButtonElement>('job-start'),
   jobCancel: el<HTMLButtonElement>('job-cancel'),
@@ -68,6 +73,8 @@ const cg = Chessground(ui.board, {
   animation: { duration: 150 },
   drawable: { enabled: true, visible: true },
 });
+
+for (const b of REP_BRUSHES) cg.state.drawable.brushes[b.key] = b;
 
 const graph = new EvalGraph((position) => {
   if (game.divergence !== -1) game.backToMainline();
@@ -356,8 +363,23 @@ function onBoardMove(orig: Key, dest: Key): void {
     askPromotion(from, to);
     return;
   }
-  game.play(from, to);
+  playMove(from, to);
+}
+
+/** Plays a move on the board (and records it in repertoire edit mode). */
+function playMove(from: SquareName, to: SquareName, role?: Role): void {
+  const before = game.fen();
+  const ply = game.play(from, to, role);
+  if (ply && mode === 'rep') repPanel.played(before, ply);
   sync();
+}
+
+const PROMOTION_CHARS: Record<string, Role> = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight' };
+
+function playUci(uci: string): void {
+  cancelPromotion();
+  const role = PROMOTION_CHARS[uci[4] ?? ''];
+  playMove(uci.slice(0, 2) as SquareName, uci.slice(2, 4) as SquareName, role);
 }
 
 /** Pushes the game state to the board and the side panel. */
@@ -374,6 +396,7 @@ function sync(): void {
   });
   renderStatus();
   renderMoves(false);
+  if (mode === 'rep') repPanel.setPosition(game.fen());
   if (!ui.graph.hidden) graph.setCursor(game.divergence === -1 ? game.ply : game.divergence);
   if (document.activeElement !== ui.fen) ui.fen.value = game.fen();
   ui.jobStart.disabled = jobEngine !== undefined || game.mainline.length === 0;
@@ -456,8 +479,7 @@ function askPromotion(from: SquareName, to: SquareName): void {
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       closePromotion();
-      game.play(from, to, role);
-      sync();
+      playMove(from, to, role);
     });
     return b;
   });
@@ -503,8 +525,65 @@ function newGame(fen?: string): void {
 }
 
 function flip(): void {
-  cg.toggleOrientation();
-  ui.evalbar.classList.toggle('flipped', cg.state.orientation === 'black');
+  setOrientation(cg.state.orientation === 'white' ? 'black' : 'white');
+}
+
+function setOrientation(color: Color): void {
+  if (cg.state.orientation !== color) cg.toggleOrientation();
+  ui.evalbar.classList.toggle('flipped', color === 'black');
+}
+
+// --- modes: analysis / repertoire ---------------------------------------------
+
+type Mode = 'analysis' | 'rep';
+let mode: Mode = 'analysis';
+/** The other mode's board state, restored when switching back. */
+let parked: { game: Game; gameId: number | undefined; evals: (Eval | undefined)[]; orientation: Color } | undefined;
+let repLoaded = false;
+
+const repPanel = new RepertoirePanel({
+  onPlay: playUci,
+  onShapes: (shapes) => panel.setExtraShapes(shapes),
+  onOpen(color) {
+    setOrientation(color);
+    setGame(new Game());
+  },
+  currentLine: () => lineMoves(game.startFen, game.plies.slice(0, game.ply)),
+  remember(id) {
+    settings.repertoire = String(id);
+    api('PUT', '/api/settings/repertoire', { value: String(id) }).catch(() => {});
+  },
+});
+ui.repContainer.append(repPanel.el);
+
+function setMode(next: Mode): void {
+  if (next === mode) return;
+  cancelPromotion();
+  if (jobEngine) {
+    socket.cancelJob();
+    endJob('Cancelled.');
+  }
+  const current = { game, gameId, evals, orientation: cg.state.orientation };
+  mode = next;
+  const restore = parked;
+  parked = current;
+  ui.modeAnalysis.classList.toggle('active', mode === 'analysis');
+  ui.modeRep.classList.toggle('active', mode === 'rep');
+  for (const e of document.querySelectorAll<HTMLElement>('.analysis-only')) e.hidden = mode !== 'analysis';
+  ui.repContainer.hidden = mode !== 'rep';
+  if (mode === 'analysis') panel.setExtraShapes([]);
+
+  game = restore?.game ?? new Game();
+  gameId = restore?.gameId;
+  evals = restore?.evals ?? [];
+  if (restore) setOrientation(restore.orientation);
+  renderGameInfo();
+  updateAnnotations();
+  sync();
+  if (mode === 'rep' && !repLoaded) {
+    repLoaded = true;
+    void repPanel.load(Number(settings.repertoire) || undefined);
+  }
 }
 
 function showGamesDialog(): void {
@@ -515,6 +594,8 @@ ui.promotion.addEventListener('click', cancelPromotion);
 el('btn-open').addEventListener('click', showGamesDialog);
 el('btn-new').addEventListener('click', () => newGame());
 el('btn-flip').addEventListener('click', flip);
+ui.modeAnalysis.addEventListener('click', () => setMode('analysis'));
+ui.modeRep.addEventListener('click', () => setMode('rep'));
 el('btn-takeback').addEventListener('click', takeBack);
 el('nav-first').addEventListener('click', () => navigate(0));
 el('nav-prev').addEventListener('click', () => navigate(game.ply - 1));
@@ -568,7 +649,10 @@ document.addEventListener('keydown', (e) => {
       flip();
       break;
     case 'o':
-      showGamesDialog();
+      if (mode === 'analysis') showGamesDialog();
+      break;
+    case 'r':
+      setMode(mode === 'rep' ? 'analysis' : 'rep');
       break;
     case 'a':
       ui.analysisOn.checked = !ui.analysisOn.checked;

@@ -47,10 +47,20 @@ export function positionFromFen(fen: string): Chess {
   );
 }
 
+/** UCI of a (normalized) move, with castling as e1g1 as engines expect. */
+export function standardUci(pos: Chess, move: NormalMove): string {
+  const side = castlingSide(pos, move);
+  return side ? makeSquare(move.from) + makeSquare(kingCastlesTo(pos.turn, side)) : makeUci(move);
+}
+
+/** Position key: the first four FEN fields (no move counters). */
+export function positionKey(fen: string): string {
+  return fen.split(' ').slice(0, 4).join(' ');
+}
+
 /** Plays a (normalized, legal) move on pos and describes it. */
 function makePly(pos: Chess, move: NormalMove): Ply {
-  const side = castlingSide(pos, move);
-  const uci = side ? makeSquare(move.from) + makeSquare(kingCastlesTo(pos.turn, side)) : makeUci(move);
+  const uci = standardUci(pos, move);
   const san = makeSan(pos, move);
   pos.play(move);
   return { uci, san, fen: makeFen(pos.toSetup()), from: makeSquare(move.from), to: uci.slice(2, 4) as SquareName };

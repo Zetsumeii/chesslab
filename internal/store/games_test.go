@@ -99,3 +99,95 @@ func TestGames(t *testing.T) {
 		t.Errorf("analysis on missing game: err = %v", err)
 	}
 }
+
+func TestRepertoires(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	id, err := s.CreateRepertoire(ctx, "Najdorf", "black")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moves := []RepMove{
+		{FromKey: "S", UCI: "e2e4", SAN: "e4", ToKey: "A"},                   // opponent
+		{FromKey: "A", UCI: "c7c5", SAN: "c5", ToKey: "B", IsUserMove: true}, // first user move: main
+		{FromKey: "A", UCI: "e7e5", SAN: "e5", ToKey: "C", IsUserMove: true}, // alternative
+	}
+	n, err := s.AddRepertoireMoves(ctx, id, moves)
+	if err != nil || n != 3 {
+		t.Fatalf("added %d, %v", n, err)
+	}
+	if n, err := s.AddRepertoireMoves(ctx, id, moves[:1]); err != nil || n != 0 {
+		t.Fatalf("duplicate: added %d, %v", n, err)
+	}
+	if _, err := s.AddRepertoireMoves(ctx, 999, moves); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown repertoire: err = %v", err)
+	}
+
+	main := func() string {
+		all, err := s.RepertoireMoves(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, m := range all {
+			if m.IsMain {
+				out += m.UCI
+			}
+		}
+		return out
+	}
+	if got := main(); got != "c7c5" {
+		t.Fatalf("main = %q, want c7c5", got)
+	}
+	if err := s.SetRepertoireMain(ctx, id, "A", "e7e5"); err != nil {
+		t.Fatal(err)
+	}
+	if got := main(); got != "e7e5" {
+		t.Errorf("main = %q, want e7e5", got)
+	}
+	if err := s.SetRepertoireMain(ctx, id, "S", "e2e4"); err == nil {
+		t.Error("an opponent move became main")
+	}
+	if err := s.SetRepertoireComment(ctx, id, "A", "c7c5", "Najdorf!"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRepertoireComment(ctx, id, "A", "zzzz", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("comment on missing move: err = %v", err)
+	}
+
+	// Deleting the main move promotes the remaining one.
+	n, err = s.DeleteRepertoireMoves(ctx, id, func(all []RepMove) []RepMove {
+		for _, m := range all {
+			if m.UCI == "e7e5" {
+				return []RepMove{m}
+			}
+		}
+		return nil
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("deleted %d, %v", n, err)
+	}
+	if got := main(); got != "c7c5" {
+		t.Errorf("main after delete = %q, want c7c5", got)
+	}
+
+	if err := s.RenameRepertoire(ctx, id, "Sicilian"); err != nil {
+		t.Fatal(err)
+	}
+	reps, err := s.Repertoires(ctx)
+	if err != nil || len(reps) != 1 || reps[0].Name != "Sicilian" || reps[0].MoveCount != 2 || reps[0].Color != "black" {
+		t.Fatalf("Repertoires = %+v, %v", reps, err)
+	}
+	if err := s.DeleteRepertoire(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := s.RepertoireMoves(ctx, id); len(all) != 0 {
+		t.Errorf("moves survived their repertoire: %v", all)
+	}
+	if _, err := s.Repertoire(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted repertoire: err = %v", err)
+	}
+	if _, err := s.CreateRepertoire(ctx, "x", "green"); err == nil {
+		t.Error("accepted an invalid color")
+	}
+}
