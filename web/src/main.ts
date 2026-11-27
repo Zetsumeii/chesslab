@@ -7,8 +7,10 @@ import { Chessground } from '@lichess-org/chessground';
 import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
 import { Game, PROMOTION_ROLES } from './game';
+import { api } from './api';
 import { AnalysisPanel } from './panel';
-import type { EngineView } from './protocol';
+import type { EnginesResponse, EngineView } from './protocol';
+import { openEngineSettings, setEnabled } from './settings';
 import { AnalysisSocket } from './socket';
 
 /** Delay before analyzing a position, so fast navigation doesn't spam engines. */
@@ -44,11 +46,10 @@ const cg = Chessground(ui.board, {
 
 // --- analysis ---------------------------------------------------------------
 
-let panel: AnalysisPanel | undefined;
 let analyzeTimer = 0;
 
 const socket = new AnalysisSocket(
-  (msg) => panel?.handle(msg),
+  (msg) => panel.handle(msg),
   (connected) => {
     ui.server.textContent = connected ? 'server: connected' : 'server: disconnected, retrying…';
   },
@@ -58,7 +59,6 @@ const socket = new AnalysisSocket(
 function onPositionChanged(): void {
   clearTimeout(analyzeTimer);
   socket.invalidate(); // drop results for the previous position right away
-  if (!panel) return;
   const fen = game.fen();
   if (!ui.analysisOn.checked || !panel.hasEngines) {
     panel.reset(fen);
@@ -74,24 +74,53 @@ function onPositionChanged(): void {
   analyzeTimer = window.setTimeout(() => socket.analyze(fen), ANALYZE_DEBOUNCE_MS);
 }
 
-async function initAnalysis(): Promise<void> {
-  let defs: EngineView[];
+let engines: EngineView[] = [];
+
+/** Loads engines and settings from the server and rebuilds the panel. */
+async function loadEngines(): Promise<void> {
   try {
-    const res = await fetch('/api/engines');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    defs = (await res.json()) as EngineView[];
+    const [res, settings] = await Promise.all([
+      api<EnginesResponse>('GET', '/api/engines'),
+      api<Record<string, string>>('GET', '/api/settings'),
+    ]);
+    engines = res.engines;
+    panel.setEngines(engines, res.num_cpu, settings.main_engine);
   } catch (e) {
-    ui.engines.textContent = `Could not load engines: ${e instanceof Error ? e.message : String(e)}`;
-    return;
+    ui.status.textContent = `Could not load engines: ${e instanceof Error ? e.message : String(e)}`;
   }
-  panel = new AnalysisPanel(
-    cg,
-    ui.engines,
-    { fill: ui.evalbar.querySelector('.evalbar-fill')!, label: ui.evalbar.querySelector('.evalbar-label')! },
-    defs,
-  );
   onPositionChanged();
 }
+
+function engineById(id: string): EngineView | undefined {
+  return engines.find((e) => e.id === id);
+}
+
+/** Turns an engine on or off (persisted), then reloads the panel. */
+function toggleEngine(id: string, on: boolean): void {
+  const e = engineById(id);
+  if (!e) return;
+  setEnabled(e, on)
+    .catch((err: unknown) => {
+      ui.status.textContent = `Could not update ${e.name}: ${err instanceof Error ? err.message : String(err)}`;
+    })
+    .finally(() => void loadEngines());
+}
+
+const panel = new AnalysisPanel(
+  cg,
+  ui.engines,
+  { fill: ui.evalbar.querySelector<HTMLElement>('.evalbar-fill')!, label: ui.evalbar.querySelector<HTMLElement>('.evalbar-label')! },
+  {
+    onToggle: toggleEngine,
+    onSettings(id) {
+      const e = engineById(id);
+      if (e) openEngineSettings(e, () => void loadEngines());
+    },
+    onMainChange(id) {
+      api('PUT', '/api/settings/main_engine', { value: id }).catch(() => {});
+    },
+  },
+);
 
 // --- board and game ---------------------------------------------------------
 
@@ -235,8 +264,11 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'a') {
     ui.analysisOn.checked = !ui.analysisOn.checked;
     onPositionChanged();
+  } else if (/^[1-9]$/.test(e.key)) {
+    const engine = engines[Number(e.key) - 1];
+    if (engine) toggleEngine(engine.id, !engine.enabled);
   }
 });
 
 sync();
-void initAnalysis();
+void loadEngines();

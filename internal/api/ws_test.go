@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/Zetsumeii/chesslab/internal/engine"
+	"github.com/Zetsumeii/chesslab/internal/store"
 	"github.com/Zetsumeii/chesslab/internal/uci/ucitest"
 )
 
@@ -26,15 +28,27 @@ func TestMain(m *testing.M) { ucitest.Main(m, &fakeEngine) }
 
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	d := engine.Def{ID: "sf", Name: "Fake", Path: fakeEngine, Enabled: true, ArrowColor: "#15781b",
-		LimitType: engine.LimitDepth, LimitValue: 2, MultiPV: 1}
-	d.Normalize()
-	e := engine.New(d, log)
-	srv := httptest.NewServer(New(log, fakeDB{}, []*engine.Engine{e}, nil))
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := []engine.Def{
+		{ID: "sf", Name: "Fake", Path: fakeEngine, Enabled: true, ArrowColor: "#15781b",
+			LimitType: engine.LimitDepth, LimitValue: 2, MultiPV: 1},
+		{ID: "lc0", Name: "Fake Leela", Path: fakeEngine, Enabled: false, ArrowColor: "#882020",
+			LimitType: engine.LimitNodes, LimitValue: 2000, MultiPV: 1},
+	}
+	reg, err := engine.NewRegistry(ctx, defs, st, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(log, st, reg, nil))
 	t.Cleanup(func() {
 		srv.Close()
-		e.Close()
+		reg.Close()
+		st.Close()
 	})
 	return srv
 }
@@ -118,16 +132,113 @@ func TestWSRejectsCrossOrigin(t *testing.T) {
 
 func TestListEngines(t *testing.T) {
 	srv := newTestServer(t)
-	resp, err := http.Get(srv.URL + "/api/engines")
+	var got struct {
+		NumCPU  int              `json:"num_cpu"`
+		Engines []map[string]any `json:"engines"`
+	}
+	doJSON(t, http.MethodGet, srv.URL+"/api/engines", "", http.StatusOK, &got)
+	if got.NumCPU < 1 || len(got.Engines) != 2 || got.Engines[0]["id"] != "sf" || got.Engines[1]["enabled"] != false {
+		t.Errorf("engines = %+v", got)
+	}
+}
+
+func TestUpdateAndResetEngine(t *testing.T) {
+	srv := newTestServer(t)
+	body := `{"name":"Leela","enabled":true,"arrow_color":"#0000ff","limit_type":"nodes","limit_value":500,
+		"multipv":2,"threads":3,"hash_mb":0,"extra_options":{"Backend":"cuda"}}`
+	var v map[string]any
+	doJSON(t, http.MethodPut, srv.URL+"/api/engines/lc0", body, http.StatusOK, &v)
+	if v["enabled"] != true || v["arrow_color"] != "#0000ff" || v["effective_threads"] != float64(3) || v["path"] != fakeEngine {
+		t.Errorf("updated = %v", v)
+	}
+
+	doJSON(t, http.MethodPut, srv.URL+"/api/engines/lc0", `{"multipv":99}`, http.StatusBadRequest, nil)
+	doJSON(t, http.MethodPut, srv.URL+"/api/engines/nope", body, http.StatusNotFound, nil)
+	doJSON(t, http.MethodPut, srv.URL+"/api/engines/lc0", `{"path":"/bin/sh"}`, http.StatusBadRequest, nil) // unknown field
+
+	doJSON(t, http.MethodPost, srv.URL+"/api/engines/lc0/reset", "{}", http.StatusOK, &v)
+	if v["enabled"] != false || v["arrow_color"] != "#882020" {
+		t.Errorf("reset = %v", v)
+	}
+}
+
+func TestEngineOptions(t *testing.T) {
+	srv := newTestServer(t)
+	var opts []map[string]any
+	doJSON(t, http.MethodGet, srv.URL+"/api/engines/lc0/options", "", http.StatusOK, &opts)
+	if len(opts) == 0 || opts[0]["name"] == nil || opts[0]["type"] == nil {
+		t.Errorf("options = %v", opts)
+	}
+	doJSON(t, http.MethodGet, srv.URL+"/api/engines/nope/options", "", http.StatusNotFound, nil)
+}
+
+func TestSettings(t *testing.T) {
+	srv := newTestServer(t)
+	var got map[string]string
+	doJSON(t, http.MethodGet, srv.URL+"/api/settings", "", http.StatusOK, &got)
+	if len(got) != 0 {
+		t.Errorf("settings = %v, want empty", got)
+	}
+	doJSON(t, http.MethodPut, srv.URL+"/api/settings/main_engine", `{"value":"lc0"}`, http.StatusNoContent, nil)
+	doJSON(t, http.MethodPut, srv.URL+"/api/settings/other", `{"value":"x"}`, http.StatusNotFound, nil)
+	doJSON(t, http.MethodGet, srv.URL+"/api/settings", "", http.StatusOK, &got)
+	if got["main_engine"] != "lc0" {
+		t.Errorf("settings = %v", got)
+	}
+}
+
+func TestWritesRequireSameOriginJSON(t *testing.T) {
+	srv := newTestServer(t)
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    int
+	}{
+		{"cross-site fetch", map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"foreign origin", map[string]string{"Content-Type": "application/json", "Origin": "https://evil.example"}, http.StatusForbidden},
+		{"form post", map[string]string{"Content-Type": "text/plain"}, http.StatusUnsupportedMediaType},
+		{"same origin", map[string]string{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}, http.StatusNoContent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/settings/main_engine", strings.NewReader(`{"value":"sf"}`))
+			for k, v := range tt.headers {
+				req.Header.Set(k, v)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tt.want {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.want)
+			}
+		})
+	}
+}
+
+// doJSON performs a request and decodes the response into out (if non-nil).
+func doJSON(t *testing.T, method, url, body string, wantStatus int, out any) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var got []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatal(err)
+	if resp.StatusCode != wantStatus {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("%s %s: status = %d, want %d: %s", method, url, resp.StatusCode, wantStatus, b)
 	}
-	if len(got) != 1 || got[0]["id"] != "sf" || got[0]["arrow_color"] != "#15781b" || got[0]["path"] != nil {
-		t.Errorf("engines = %v", got)
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

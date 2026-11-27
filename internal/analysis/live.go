@@ -3,6 +3,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -140,11 +141,12 @@ func (l *Live) run(ctx context.Context, reqID int64, fen string, blackToMove boo
 			th.add(info)
 		}
 	})
-	stale := ctx.Err() != nil
+	// Cancelled: a newer position, a stop, or the engine's settings changed
+	// (the client re-requests). Either way, nobody wants this result.
+	stale := ctx.Err() != nil || errors.Is(err, context.Canceled)
 	th.close(!stale)
 	switch {
 	case stale:
-		// A newer position or a stop: the client no longer wants this.
 	case err != nil:
 		l.send(NewError(reqID, id, err.Error()))
 	default:

@@ -281,3 +281,184 @@ button:hover {
 .muted {
   color: var(--muted);
 }
+
+.engines-header {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.engines-header[hidden] {
+  display: none;
+}
+
+.engines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.warning:empty {
+  display: none;
+}
+
+.warning {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #f5e2b8;
+  color: #5a4200;
+  font-size: 12px;
+}
+
+/* Engine on/off switch */
+.switch {
+  align-self: center;
+  min-width: 46px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--border);
+  color: var(--muted);
+  border-color: transparent;
+}
+
+.switch.on {
+  background: #2e8b3a;
+  color: #fff;
+}
+
+.switch:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* Dim a disabled engine, but keep its switch fully visible. */
+.engine.disabled > :not(.engine-head),
+.engine.disabled .engine-head > :not(.switch) {
+  opacity: 0.55;
+}
+
+button.icon {
+  padding: 0 6px;
+  border: none;
+  background: none;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+button.icon:hover {
+  color: var(--fg);
+}
+
+/* Settings dialog */
+dialog.settings {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 16px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+dialog.settings::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+dialog.settings h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+dialog.settings form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+dialog.settings p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.path {
+  word-break: break-all;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.field input,
+.field select,
+dialog.settings input[type='text'],
+dialog.settings input[type='number'] {
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 6px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.field input[type='color'] {
+  width: 64px;
+  height: 28px;
+  padding: 0 2px;
+}
+
+.field[hidden] {
+  display: none;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+}
+
+.advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.options input[type='checkbox'] {
+  align-self: flex-start;
+}
+
+dialog.settings .error {
+  color: #d04040;
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.buttons button[type='submit'] {
+  border-color: var(--accent);
+  font-weight: 600;
+}

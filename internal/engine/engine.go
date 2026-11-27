@@ -6,46 +6,124 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Zetsumeii/chesslab/internal/uci"
 )
 
+// ErrClosed is returned by an engine after Close.
+var ErrClosed = errors.New("engine closed")
+
 // Engine is one configured engine backed by a persistent UCI process.
 // The process is started on first use (or by Warm) and restarted
 // automatically after a crash. Only one search runs at a time: a new
 // Analyze call cancels the running one, so the latest request wins.
+//
+// Settings changes (SetDef) are applied without restarting the process:
+// the UCI options that changed are sent before the next search.
 type Engine struct {
-	def  Def
-	log  *slog.Logger
-	opts uci.Config // template for starting the process
+	log *slog.Logger
 
-	mu      sync.Mutex
-	client  *uci.Client
-	cancel  context.CancelFunc // cancels the current or pending search
-	closed  bool
-	startMu sync.Mutex // serializes process starts
+	mu        sync.Mutex
+	def       Def
+	client    *uci.Client
+	applied   map[string]string  // options sent to client, by announced name
+	announced []uci.Option       // from the last handshake
+	cancel    context.CancelFunc // cancels the current or pending search
+	closed    bool
 
+	startMu  sync.Mutex // serializes process starts
 	searchMu sync.Mutex // held for the duration of a search
 }
 
 // New returns an engine for def. The process isn't started yet.
 func New(def Def, log *slog.Logger) *Engine {
-	log = log.With("engine", def.ID)
-	return &Engine{
-		def:  def,
-		log:  log,
-		opts: uci.Config{Path: def.Path, Log: log},
-	}
+	return &Engine{def: def.Clone(), log: log.With("engine", def.ID)}
 }
 
-// Def returns the engine's definition.
-func (e *Engine) Def() Def { return e.def }
+// Def returns a copy of the engine's current settings.
+func (e *Engine) Def() Def {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.def.Clone()
+}
+
+// Announced returns the options announced by the engine, or nil if it
+// hasn't been started yet.
+func (e *Engine) Announced() []uci.Option {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.announced
+}
+
+// EffectiveThreads is the number of threads the engine uses: the
+// configured value, else the engine's default, else 1.
+func (e *Engine) EffectiveThreads() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.def.Threads > 0 {
+		return e.def.Threads
+	}
+	for _, o := range e.announced {
+		if strings.EqualFold(o.Name, "Threads") {
+			if n, err := strconv.Atoi(o.Default); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 1
+}
 
 // Warm starts the process if it isn't running.
 func (e *Engine) Warm(ctx context.Context) error {
 	_, err := e.ensure(ctx)
 	return err
+}
+
+// Options returns the engine's announced options, starting the process
+// once to learn them if needed. A disabled engine is stopped again.
+func (e *Engine) Options(ctx context.Context) ([]uci.Option, error) {
+	if o := e.Announced(); o != nil {
+		return o, nil
+	}
+	if _, err := e.ensure(ctx); err != nil {
+		return nil, err
+	}
+	if !e.Def().Enabled {
+		e.stopProcess()
+	}
+	return e.Announced(), nil
+}
+
+// SetDef replaces the engine's settings. The running search, if any, is
+// cancelled; changed options are applied before the next search.
+// Disabling the engine stops its process once the search has stopped.
+func (e *Engine) SetDef(d Def) {
+	e.mu.Lock()
+	e.def = d.Clone()
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.mu.Unlock()
+	if !d.Enabled {
+		// Wait for the cancelled search to end (stop → bestmove), so the
+		// process isn't killed mid-search.
+		e.searchMu.Lock()
+		e.stopProcess()
+		e.searchMu.Unlock()
+	}
+}
+
+// stopProcess closes the running process, if any. The engine stays usable.
+func (e *Engine) stopProcess() {
+	e.mu.Lock()
+	c := e.client
+	e.client, e.applied = nil, nil
+	e.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
 }
 
 // ensure returns a running client, starting one if needed. Startup is
@@ -58,10 +136,10 @@ func (e *Engine) ensure(ctx context.Context) (*uci.Client, error) {
 	defer e.startMu.Unlock()
 
 	e.mu.Lock()
-	c, closed := e.client, e.closed
+	c, closed, def := e.client, e.closed, e.def.Clone()
 	e.mu.Unlock()
 	if closed {
-		return nil, errors.New("engine closed")
+		return nil, ErrClosed
 	}
 	if c != nil {
 		select {
@@ -73,11 +151,12 @@ func (e *Engine) ensure(ctx context.Context) (*uci.Client, error) {
 		}
 	}
 
-	c, err := uci.Start(ctx, e.opts)
+	c, err := uci.Start(ctx, uci.Config{Path: def.Path, Log: e.log})
 	if err != nil {
 		return nil, err
 	}
-	if err := c.SetOptions(ctx, e.uciOptions(c)); err != nil {
+	opts := desiredOptions(def, c, e.log)
+	if err := c.SetOptions(ctx, opts); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("configure: %w", err)
 	}
@@ -87,33 +166,37 @@ func (e *Engine) ensure(ctx context.Context) (*uci.Client, error) {
 	defer e.mu.Unlock()
 	if e.closed {
 		c.Close()
-		return nil, errors.New("engine closed")
+		return nil, ErrClosed
 	}
-	e.client = c
+	e.client, e.applied, e.announced = c, opts, c.Options()
 	return c, nil
 }
 
-// uciOptions maps the definition to setoption values, keeping only the
-// options the engine announced.
-func (e *Engine) uciOptions(c *uci.Client) map[string]string {
-	want := make(map[string]string, len(e.def.ExtraOptions)+3)
-	for k, v := range e.def.ExtraOptions {
+// desiredOptions maps settings to setoption values, keyed by the names the
+// engine announced. Options the engine doesn't have are skipped, and so
+// are buttons (they are actions, not settings).
+func desiredOptions(d Def, c *uci.Client, log *slog.Logger) map[string]string {
+	want := make(map[string]string, len(d.ExtraOptions)+3)
+	for k, v := range d.ExtraOptions {
 		want[k] = v
 	}
-	want["MultiPV"] = strconv.Itoa(e.def.MultiPV)
-	if e.def.Threads > 0 {
-		want["Threads"] = strconv.Itoa(e.def.Threads)
+	want["MultiPV"] = strconv.Itoa(d.MultiPV)
+	if d.Threads > 0 {
+		want["Threads"] = strconv.Itoa(d.Threads)
 	}
-	if e.def.HashMB > 0 {
-		want["Hash"] = strconv.Itoa(e.def.HashMB)
+	if d.HashMB > 0 {
+		want["Hash"] = strconv.Itoa(d.HashMB)
 	}
 	out := make(map[string]string, len(want))
 	for k, v := range want {
 		o, ok := c.Option(k)
 		if !ok {
-			if k != "MultiPV" || e.def.MultiPV > 1 {
-				e.log.Warn("engine has no such option, ignoring", "option", k)
+			if k != "MultiPV" || d.MultiPV > 1 {
+				log.Warn("engine has no such option, ignoring", "option", k)
 			}
+			continue
+		}
+		if o.Type == uci.TypeButton {
 			continue
 		}
 		out[o.Name] = v
@@ -121,11 +204,31 @@ func (e *Engine) uciOptions(c *uci.Client) map[string]string {
 	return out
 }
 
+// optionChanges returns the setoption commands that turn applied into
+// desired. Options no longer wanted go back to the engine's default.
+func optionChanges(applied, desired map[string]string, lookup func(string) (uci.Option, bool)) map[string]string {
+	out := make(map[string]string)
+	for k, v := range desired {
+		if old, ok := applied[k]; !ok || old != v {
+			out[k] = v
+		}
+	}
+	for k := range applied {
+		if _, ok := desired[k]; !ok {
+			if o, ok := lookup(k); ok {
+				out[k] = o.Default
+			}
+		}
+	}
+	return out
+}
+
 // Analyze searches fen with the engine's configured limit, calling onInfo
 // for each info line, until the limit is reached, ctx is cancelled or a
-// newer Analyze call preempts it (then the error is context.Canceled).
-// If the engine crashed or hung, the error wraps uci.ErrExited or
-// uci.ErrHung and the process is restarted on the next call.
+// newer Analyze or SetDef call preempts it (then the error is
+// context.Canceled). If the engine crashed or hung, the error wraps
+// uci.ErrExited or uci.ErrHung and the process is restarted on the next
+// call.
 func (e *Engine) Analyze(ctx context.Context, fen string, onInfo func(uci.Info)) (uci.BestMove, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -145,9 +248,13 @@ func (e *Engine) Analyze(ctx context.Context, fen string, onInfo func(uci.Info))
 
 	c, err := e.ensure(ctx)
 	if err != nil {
-		return uci.BestMove{}, fmt.Errorf("start %s: %w", e.def.ID, err)
+		return uci.BestMove{}, fmt.Errorf("start %s: %w", e.Def().ID, err)
 	}
-	limit := uci.Limit{Kind: string(e.def.LimitType), Value: e.def.LimitValue}
+	def := e.Def()
+	if err := e.applyChanges(ctx, c, def); err != nil {
+		return uci.BestMove{}, err
+	}
+	limit := uci.Limit{Kind: string(def.LimitType), Value: def.LimitValue}
 	bm, err := c.Search(ctx, fen, limit, onInfo)
 	if errors.Is(err, uci.ErrExited) || errors.Is(err, uci.ErrHung) {
 		e.log.Error("engine failed", "err", err, "fen", fen)
@@ -156,17 +263,38 @@ func (e *Engine) Analyze(ctx context.Context, fen string, onInfo func(uci.Info))
 	return bm, err
 }
 
-// Close stops the engine process.
+// applyChanges sends the options that changed since they were last applied.
+// The caller holds searchMu, so no search is running.
+func (e *Engine) applyChanges(ctx context.Context, c *uci.Client, def Def) error {
+	desired := desiredOptions(def, c, e.log)
+	e.mu.Lock()
+	changes := optionChanges(e.applied, desired, c.Option)
+	e.mu.Unlock()
+	if len(changes) == 0 {
+		return nil
+	}
+	e.log.Info("applying options", "options", changes)
+	if err := c.SetOptions(ctx, changes); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			c.Close() // restart with a clean state on the next call
+		}
+		return fmt.Errorf("apply options: %w", err)
+	}
+	e.mu.Lock()
+	if e.client == c {
+		e.applied = desired
+	}
+	e.mu.Unlock()
+	return nil
+}
+
+// Close stops the engine process for good.
 func (e *Engine) Close() {
 	e.mu.Lock()
 	e.closed = true
-	c := e.client
-	e.client = nil
 	if e.cancel != nil {
 		e.cancel()
 	}
 	e.mu.Unlock()
-	if c != nil {
-		c.Close()
-	}
+	e.stopProcess()
 }

@@ -14,7 +14,9 @@ import (
 
 type fakeDB struct{ err error }
 
-func (f fakeDB) Ping(context.Context) error { return f.err }
+func (f fakeDB) Ping(context.Context) error                       { return f.err }
+func (f fakeDB) Setting(context.Context, string) (string, error)  { return "", f.err }
+func (f fakeDB) SetSetting(context.Context, string, string) error { return f.err }
 
 var testUI = fstest.MapFS{
 	"index.html":        {Data: []byte("<!doctype html>app")},

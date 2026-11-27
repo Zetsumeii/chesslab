@@ -50,20 +50,12 @@ func run() error {
 	}
 	defer st.Close()
 
-	engines := make([]*engine.Engine, 0, len(cfg.Engines))
-	for _, d := range cfg.Engines {
-		e := engine.New(d, log)
-		engines = append(engines, e)
-		defer e.Close()
-		if d.Enabled {
-			// Start enabled engines now so the first analysis is fast.
-			go func() {
-				if err := e.Warm(ctx); err != nil {
-					log.Error("engine failed to start", "engine", d.ID, "path", d.Path, "err", err)
-				}
-			}()
-		}
+	registry, err := engine.NewRegistry(ctx, cfg.Engines, st, log)
+	if err != nil {
+		return err
 	}
+	defer registry.Close()
+	registry.WarmEnabled()
 
 	ui := web.Dist()
 	if ui == nil {
@@ -75,7 +67,7 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           api.New(log, st, engines, ui),
+		Handler:           api.New(log, st, registry, ui),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Request contexts end on shutdown, which also closes WebSockets
 		// (Shutdown doesn't wait for hijacked connections).

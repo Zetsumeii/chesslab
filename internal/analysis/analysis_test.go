@@ -251,3 +251,29 @@ func TestLiveRejectsBadRequests(t *testing.T) {
 		t.Error("accepted an unknown engine")
 	}
 }
+
+func TestLiveSettingsChangeIsSilent(t *testing.T) {
+	e := newEngine(t, "inf", engine.LimitInfinite, 0)
+	c := newCollector()
+	live := NewLive([]*engine.Engine{e}, c.send)
+	defer live.Close()
+
+	if err := live.Analyze(1, startFEN, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.waitFor(t, func(m any) bool { _, ok := m.(InfoMsg); return ok })
+	d := e.Def()
+	d.MultiPV = 1
+	e.SetDef(d) // cancels the search from under the session
+	d.Enabled = false
+	e.SetDef(d) // stops the process
+	live.Close()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range c.msgs {
+		if em, ok := m.(ErrorMsg); ok {
+			t.Errorf("unexpected error message: %+v", em)
+		}
+	}
+}

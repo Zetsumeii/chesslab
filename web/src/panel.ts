@@ -1,6 +1,5 @@
 import type { Api } from '@lichess-org/chessground/api';
-import type { DrawShape } from '@lichess-org/chessground/draw';
-import { engineBrushes, engineShapes } from './arrows';
+import { computeShapes, engineBrushes } from './arrows';
 import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent } from './format';
 import type { EngineView, InfoMsg, ServerMsg } from './protocol';
 
@@ -20,7 +19,13 @@ interface EngineState {
   dom: EngineDom;
 }
 
-function h(tag: string, className?: string, text?: string): HTMLElement {
+export interface PanelCallbacks {
+  onToggle(id: string, enabled: boolean): void;
+  onSettings(id: string): void;
+  onMainChange(id: string): void;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (className) e.className = className;
   if (text) e.textContent = text;
@@ -33,61 +38,104 @@ function h(tag: string, className?: string, text?: string): HTMLElement {
  * and the board itself is never redrawn.
  */
 export class AnalysisPanel {
-  private readonly engines = new Map<string, EngineState>();
+  private engines = new Map<string, EngineState>();
   private fen = '';
   private frame = 0;
   private mainId: string | undefined;
   private message = '';
+  private readonly header = h('div', 'engines-header');
+  private readonly mainSelect = h('select');
+  private readonly warning = h('p', 'warning');
   private readonly messageEl = h('p', 'analysis-msg');
+  private readonly list = h('div', 'engines-list');
 
   constructor(
     private readonly cg: Api,
-    private readonly root: HTMLElement,
+    root: HTMLElement,
     private readonly bar: { fill: HTMLElement; label: HTMLElement },
-    defs: readonly EngineView[],
+    private readonly callbacks: PanelCallbacks,
   ) {
-    root.append(this.messageEl);
-    for (const def of defs) {
-      if (!def.enabled) continue;
-      for (const b of engineBrushes(def)) cg.state.drawable.brushes[b.key] = b;
-      const dom = this.buildEngine(def);
-      this.engines.set(def.id, { def, lines: new Map(), status: '', dirty: true, dom });
-      this.mainId ??= def.id;
-    }
-    if (this.engines.size === 0) {
-      root.append(h('p', 'muted', 'No engine enabled. Declare one in config.toml (see config.example.toml).'));
-    }
+    const label = h('label', 'main-engine', 'Eval bar ');
+    label.append(this.mainSelect);
+    this.mainSelect.addEventListener('change', () => {
+      this.mainId = this.mainSelect.value;
+      this.callbacks.onMainChange(this.mainId);
+      this.schedule();
+    });
+    this.header.append(label);
+    root.replaceChildren(this.header, this.warning, this.messageEl, this.list);
   }
 
-  get engineIds(): string[] {
-    return [...this.engines.keys()];
-  }
-
+  /** True when at least one engine is enabled. */
   get hasEngines(): boolean {
-    return this.engines.size > 0;
+    return [...this.engines.values()].some((e) => e.def.enabled);
   }
 
-  private buildEngine(def: EngineView): EngineDom {
-    const box = h('div', 'engine');
+  /** (Re)builds the panel for a new engine list; clears current lines. */
+  setEngines(defs: readonly EngineView[], numCpu: number, mainId?: string): void {
+    this.engines = new Map();
+    this.list.replaceChildren();
+    defs.forEach((def, i) => {
+      for (const b of engineBrushes(def)) this.cg.state.drawable.brushes[b.key] = b;
+      this.engines.set(def.id, { def, lines: new Map(), status: '', dirty: true, dom: this.buildEngine(def, i) });
+    });
+    if (defs.length === 0) {
+      this.list.append(h('p', 'muted', 'No engine declared. Add one to config.toml (see config.example.toml).'));
+    }
+
+    const enabled = defs.filter((d) => d.enabled);
+    this.mainId = enabled.find((d) => d.id === mainId)?.id ?? enabled[0]?.id;
+    this.mainSelect.replaceChildren(
+      ...enabled.map((d) => {
+        const o = h('option', '', d.name);
+        o.value = d.id;
+        return o;
+      }),
+    );
+    if (this.mainId) this.mainSelect.value = this.mainId;
+    this.header.hidden = enabled.length < 2;
+
+    const threads = enabled.reduce((n, d) => n + d.effective_threads, 0);
+    this.warning.textContent =
+      threads > numCpu
+        ? `Enabled engines use ${threads} threads in total, more than the ${numCpu} CPU cores: they will slow each other down.`
+        : '';
+    this.schedule();
+  }
+
+  private buildEngine(def: EngineView, index: number): EngineDom {
+    const box = h('div', def.enabled ? 'engine' : 'engine disabled');
     const head = h('div', 'engine-head');
+    const toggle = h('button', def.enabled ? 'switch on' : 'switch', def.enabled ? 'ON' : 'OFF');
+    toggle.setAttribute('aria-pressed', String(def.enabled));
+    toggle.title = `${def.enabled ? 'Turn off' : 'Turn on'} ${def.name}${index < 9 ? ` (${index + 1})` : ''}`;
+    toggle.addEventListener('click', () => {
+      toggle.disabled = true; // until the panel is rebuilt with the new state
+      this.callbacks.onToggle(def.id, !def.enabled);
+    });
     const swatch = h('span', 'swatch');
     swatch.style.background = def.arrow_color;
     const score = h('span', 'engine-score');
     const meta = h('span', 'engine-meta');
-    head.append(swatch, h('b', '', def.name), score, meta);
+    const gear = h('button', 'icon', '⚙');
+    gear.title = 'Engine settings';
+    gear.addEventListener('click', () => this.callbacks.onSettings(def.id));
+    head.append(toggle, swatch, h('b', '', def.name), score, meta, gear);
     const wdl = h('div', 'engine-wdl');
     const list = h('ol', 'engine-lines');
-    const lines = Array.from({ length: def.multipv }, () => {
-      const li = h('li');
-      const s = h('span', 'line-score');
-      const pv = h('span', 'line-pv');
-      li.append(s, pv);
-      list.append(li);
-      return { score: s, pv, li };
-    });
+    const lines = def.enabled
+      ? Array.from({ length: def.multipv }, () => {
+          const li = h('li');
+          const s = h('span', 'line-score');
+          const pv = h('span', 'line-pv');
+          li.append(s, pv);
+          list.append(li);
+          return { score: s, pv, li };
+        })
+      : [];
     const status = h('div', 'engine-status');
     box.append(head, wdl, list, status);
-    this.root.append(box);
+    this.list.append(box);
     return { score, meta, wdl, status, lines };
   }
 
@@ -105,6 +153,7 @@ export class AnalysisPanel {
 
   handle(msg: ServerMsg): void {
     const e = msg.engine === undefined ? undefined : this.engines.get(msg.engine);
+    if (e && !e.def.enabled) return;
     switch (msg.type) {
       case 'info':
         if (!e) return;
@@ -129,12 +178,9 @@ export class AnalysisPanel {
 
   private render(): void {
     this.frame = 0;
-    const shapes: DrawShape[] = [];
-    for (const e of this.engines.values()) {
-      shapes.push(...engineShapes(e.def.id, e.lines));
-      if (e.dirty) this.renderEngine(e);
-    }
-    this.cg.setAutoShapes(shapes);
+    const active = [...this.engines.values()].filter((e) => e.def.enabled);
+    this.cg.setAutoShapes(computeShapes(active.map((e) => ({ id: e.def.id, color: e.def.arrow_color, lines: e.lines }))));
+    for (const e of active) if (e.dirty) this.renderEngine(e);
     this.renderBar();
     this.messageEl.textContent = this.message;
   }

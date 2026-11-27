@@ -14,11 +14,17 @@ accounts and no cloud. Engines run natively on your computer.
 Early development. Working today:
 
 - A playable board with legal moves, undo, flip and FEN input.
-- Live analysis of the current position with the UCI engines declared in `config.toml`: the best
-  move as a thick arrow in the engine's color (lines 2-3 as thinner arrows), score, WDL, depth,
-  speed and the principal variations in SAN, plus an eval bar.
+- Live analysis of the current position with several UCI engines in parallel (e.g. Stockfish and
+  lc0): each engine's best move is a thick arrow in its color (lines 2-3 as thinner arrows); when
+  engines agree, one arrow is drawn with colored dots for the engines that chose it. The panel shows
+  score, WDL, depth, speed and the lines in SAN, and an eval bar follows the engine of your choice.
+- An ON/OFF switch on each engine (or keys 1-9). A disabled engine's process is stopped.
+- Engine settings in the UI (⚙ next to each engine): on/off, arrow color, search limit, lines
+  (MultiPV), threads, hash, and every option the engine itself announces (e.g. lc0's `Backend`).
+  Changes apply immediately, without restarting the engine. A warning shows when the enabled
+  engines use more threads than you have CPU cores.
 
-Coming next: per-engine settings in the UI, PGN import and full-game analysis, then repertoires.
+Coming next: PGN import and full-game analysis, then repertoires.
 
 ## Usage
 
@@ -29,6 +35,7 @@ Play moves by dragging pieces. Analysis restarts on every new position.
 | Backspace | undo the last move |
 | f | flip the board |
 | a | toggle engine analysis |
+| 1-9 | turn engine 1-9 on or off (in panel order) |
 
 Scores are always from White's point of view.
 
@@ -56,13 +63,19 @@ defaults.
 
 ## Configuration
 
-All settings live in `config.toml`. See `config.example.toml` for every option. The main ones:
+`config.toml` declares the server, the database and the engines. See `config.example.toml` for every
+option. The main ones:
 
 - `[server] addr`: listen address. It must be a loopback address, because the app has no
   authentication.
 - `[database] path`: SQLite database file.
 - `[[engines]]`: one block per UCI engine: path, arrow color, search limit (`depth`, `movetime`,
   `nodes` or `infinite`), MultiPV, threads, hash, and any extra UCI options.
+
+The engine settings in `config.toml` are defaults. Once you change an engine's settings in the UI,
+they are saved in the database and take precedence; "Reset to config.toml" in the engine's settings
+restores the defaults. The engine binary path is only ever read from `config.toml`. To add or remove
+an engine, edit `config.toml` and restart.
 
 ## Engines
 
@@ -84,6 +97,8 @@ lc0 is a neural network engine, the open source counterpart of AlphaZero.
    path as `WeightsFile` under the engine's `extra_options`.
 3. Choose a `Backend`: a GPU backend (`cuda-auto`, `opencl`, `metal`, ...) if your machine has a
    supported GPU, otherwise `eigen` or `blas`. lc0 is very slow on CPU.
+4. Other useful lc0 options: `MinibatchSize` and `NNCacheSize` (performance tuning). They can be set
+   in `extra_options` or in the engine's settings in the UI.
 
 For lc0, limit the search by `nodes` or `movetime` rather than `depth`: lc0's depth doesn't mean
 the same thing as Stockfish's.
@@ -110,7 +125,7 @@ Layout:
 cmd/chesslab/       entry point, config loading, server startup
 internal/api/       HTTP and WebSocket handlers
 internal/uci/       generic UCI client (one engine process per client)
-internal/engine/    engine definitions, process lifecycle (auto-restart after a crash)
+internal/engine/    engine definitions and registry, process lifecycle (auto-restart, live settings)
 internal/analysis/  live analysis sessions, info throttling, score normalization
 internal/store/     SQLite, embedded migrations, queries
 testdata/fakeengine fake UCI engine used by the tests

@@ -11,7 +11,8 @@ addr = "127.0.0.1:8080"
 path = "chesslab.db"
 
 # Any UCI engine works: declare one [[engines]] block per engine.
-# Engines are not bundled: see the README.
+# Engines are not bundled: see the README. These settings are defaults:
+# changes made in the UI are saved in the database and take precedence.
 #
 #   id           short unique id (a-z, 0-9, '_', '-')
 #   path         engine binary (absolute path, or a name found in $PATH)
@@ -52,3 +53,6 @@ threads = 2
 WeightsFile = "/path/to/lc0-network.pb.gz"
 # GPU backend if available (e.g. "cuda-auto", "opencl"), otherwise "eigen" or "blas" (CPU, slow).
 Backend = "eigen"
+# Performance tuning, optional:
+# MinibatchSize = "256"
+# NNCacheSize = "2000000"

@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/Zetsumeii/chesslab/internal/engine"
 )
 
 func openTemp(t *testing.T) (*Store, string) {
@@ -169,4 +172,35 @@ func userVersion(t *testing.T, db *sql.DB) int {
 		t.Fatal(err)
 	}
 	return v
+}
+
+func TestEngines(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+
+	got, err := s.Engines(ctx)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("Engines() = %v, %v; want empty", got, err)
+	}
+	d := engine.Def{
+		ID: "lc0", Name: "Leela", Path: "/usr/bin/lc0", Enabled: true, ArrowColor: "#882020",
+		LimitType: engine.LimitNodes, LimitValue: 10000, MultiPV: 3, Threads: 2,
+		ExtraOptions: map[string]string{"WeightsFile": "/w/net.pb.gz", "Backend": "cuda-auto"},
+	}
+	if err := s.SaveEngine(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	d.Enabled = false
+	d.ExtraOptions = nil
+	if err := s.SaveEngine(ctx, d); err != nil { // update in place
+		t.Fatal(err)
+	}
+	got, err = s.Engines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ExtraOptions = map[string]string{}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], d) {
+		t.Fatalf("Engines() = %+v, want [%+v]", got, d)
+	}
 }

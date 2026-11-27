@@ -1,11 +1,13 @@
-// Package engine holds engine definitions and, later, the engine registry
-// and multi-engine orchestration.
+// Package engine holds engine definitions, the engine registry and the
+// lifecycle of engine processes.
 package engine
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"strings"
 )
 
 // LimitType is the kind of search limit sent with "go".
@@ -84,5 +86,34 @@ func (d Def) Validate() error {
 	if d.HashMB < 0 {
 		return errors.New("hash_mb must be >= 0")
 	}
+	if strings.ContainsAny(d.Name, "\r\n") || len(d.Name) > 64 {
+		return errors.New("invalid name")
+	}
+	for k, v := range d.ExtraOptions {
+		if strings.TrimSpace(k) == "" || strings.ContainsAny(k+v, "\r\n") {
+			return fmt.Errorf("invalid extra option %q", k)
+		}
+		if isCoreOption(k) {
+			return fmt.Errorf("extra option %q: use the dedicated setting instead", k)
+		}
+	}
 	return nil
+}
+
+// isCoreOption reports whether a UCI option is managed by a Def field (or
+// by the UCI client itself) rather than extra_options.
+func isCoreOption(name string) bool {
+	switch strings.ToLower(name) {
+	case "multipv", "threads", "hash", "uci_showwdl":
+		return true
+	}
+	return false
+}
+
+// Clone returns a deep copy of d.
+func (d Def) Clone() Def {
+	if d.ExtraOptions != nil {
+		d.ExtraOptions = maps.Clone(d.ExtraOptions)
+	}
+	return d
 }

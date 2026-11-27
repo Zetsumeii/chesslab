@@ -39,14 +39,44 @@ export interface ErrorMsg {
 
 export type ServerMsg = InfoMsg | BestMoveMsg | ErrorMsg;
 
-export interface EngineView {
-  id: string;
+export type LimitType = 'depth' | 'movetime' | 'nodes' | 'infinite';
+
+/** Editable engine settings (PUT /api/engines/{id}). */
+export interface EngineSettings {
   name: string;
   enabled: boolean;
   arrow_color: string;
-  limit_type: 'depth' | 'movetime' | 'nodes' | 'infinite';
+  limit_type: LimitType;
   limit_value: number;
   multipv: number;
   threads: number;
   hash_mb: number;
+  extra_options: Record<string, string>;
+}
+
+export interface EngineView extends EngineSettings {
+  id: string;
+  path: string;
+  /** Threads actually used (configured value or the engine's default). */
+  effective_threads: number;
+}
+
+export interface EnginesResponse {
+  num_cpu: number;
+  engines: EngineView[];
+}
+
+/** A UCI option announced by an engine. */
+export interface UciOption {
+  name: string;
+  type: 'check' | 'spin' | 'combo' | 'button' | 'string';
+  default: string;
+  min?: number;
+  max?: number;
+  vars?: string[];
+}
+
+export function settingsOf(e: EngineView): EngineSettings {
+  const { id: _id, path: _path, effective_threads: _t, ...settings } = e;
+  return settings;
 }

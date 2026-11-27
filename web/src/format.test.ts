@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { engineShapes } from './arrows';
+import { computeShapes } from './arrows';
 import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent, winPercent } from './format';
 import type { InfoMsg } from './protocol';
 
@@ -56,22 +56,51 @@ describe('pvToSan', () => {
   });
 });
 
-describe('engineShapes', () => {
-  const info = (multipv: number, pv: string[]): InfoMsg => ({
-    type: 'info', req_id: 1, engine: 'sf', multipv, depth: 10, score: { cp: 0 }, nodes: 0, nps: 0, time: 0, pv,
+describe('computeShapes', () => {
+  const info = (multipv: number, move?: string): InfoMsg => ({
+    type: 'info', req_id: 1, engine: 'x', multipv, depth: 10, score: { cp: 0 }, nodes: 0, nps: 0, time: 0,
+    pv: move ? [move] : [],
   });
+  const eng = (id: string, color: string, moves: (string | undefined)[]) => ({
+    id,
+    color,
+    lines: new Map(moves.map((m, i) => [i + 1, info(i + 1, m)])),
+  });
+  const brief = (shapes: ReturnType<typeof computeShapes>) =>
+    shapes.map((s) => [`${s.orig}${s.dest ?? ''}`, s.brush, s.customSvg ? 'marker' : '']);
 
-  it('draws the best move on top and up to 3 lines', () => {
-    const lines = new Map([1, 2, 3, 4].map((k) => [k, info(k, [`${'abcd'[k - 1]}2${'abcd'[k - 1]}4`])]));
-    const shapes = engineShapes('sf', lines);
-    expect(shapes.map((s) => [s.orig, s.dest, s.brush])).toEqual([
-      ['c2', 'c4', 'eng-sf-alt'],
-      ['b2', 'b4', 'eng-sf-alt'],
-      ['a2', 'a4', 'eng-sf-main'],
+  it('draws up to 3 lines per engine, best move on top', () => {
+    const shapes = computeShapes([eng('sf', '#00ff00', ['a2a4', 'b2b4', 'c2c4', 'd2d4'])]);
+    expect(brief(shapes)).toEqual([
+      ['c2c4', 'eng-sf-alt', ''],
+      ['b2b4', 'eng-sf-alt', ''],
+      ['a2a4', 'eng-sf-main', ''],
     ]);
   });
 
-  it('skips lines without a usable move', () => {
-    expect(engineShapes('sf', new Map([[1, info(1, [])], [2, info(2, ['(none)'])]]))).toEqual([]);
+  it('merges a best move shared by several engines into one arrow with a marker', () => {
+    const shapes = computeShapes([eng('sf', '#00ff00', ['e2e4', 'd2d4']), eng('lc0', '#ff0000', ['e2e4', 'g1f3'])]);
+    expect(brief(shapes)).toEqual([
+      ['d2d4', 'eng-sf-alt', ''],
+      ['g1f3', 'eng-lc0-alt', ''],
+      ['e2e4', 'eng-sf-main', 'marker'],
+    ]);
+    const marker = shapes.at(-1)?.customSvg?.html ?? '';
+    expect(marker).toContain('#00ff00');
+    expect(marker).toContain('#ff0000');
+  });
+
+  it("skips a thin arrow already drawn as another engine's best move or line", () => {
+    const shapes = computeShapes([eng('sf', '#00ff00', ['e2e4', 'd2d4']), eng('lc0', '#ff0000', ['d2d4', 'e2e4'])]);
+    expect(brief(shapes)).toEqual([
+      ['e2e4', 'eng-sf-main', ''],
+      ['d2d4', 'eng-lc0-main', ''],
+    ]);
+  });
+
+  it('skips lines without a usable move and sanitizes colors', () => {
+    expect(computeShapes([eng('sf', '#000000', [undefined, '(none)'])])).toEqual([]);
+    const shapes = computeShapes([eng('a', 'red"/><script>', ['e2e4']), eng('b', '#123456', ['e2e4'])]);
+    expect(shapes[0]?.customSvg?.html).not.toContain('script');
   });
 });

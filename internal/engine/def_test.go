@@ -30,6 +30,11 @@ func TestDefValidate(t *testing.T) {
 		{"multipv too high", func(d *Def) { d.MultiPV = MaxMultiPV + 1 }, true},
 		{"negative threads", func(d *Def) { d.Threads = -1 }, true},
 		{"negative hash", func(d *Def) { d.HashMB = -1 }, true},
+		{"extra option", func(d *Def) { d.ExtraOptions = map[string]string{"SyzygyPath": "/tb"} }, false},
+		{"extra option newline", func(d *Def) { d.ExtraOptions = map[string]string{"A": "1\nquit"} }, true},
+		{"extra option empty name", func(d *Def) { d.ExtraOptions = map[string]string{" ": "1"} }, true},
+		{"extra option shadows core", func(d *Def) { d.ExtraOptions = map[string]string{"threads": "4"} }, true},
+		{"name with newline", func(d *Def) { d.Name = "a\nb" }, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -15,25 +15,32 @@ import (
 	"github.com/Zetsumeii/chesslab/internal/engine"
 )
 
-// Pinger reports whether the database is reachable.
-type Pinger interface {
+// DB is the part of the store the handlers use.
+type DB interface {
 	Ping(ctx context.Context) error
+	Setting(ctx context.Context, key string) (string, error)
+	SetSetting(ctx context.Context, key, value string) error
 }
 
 // Server holds the handlers' dependencies.
 type Server struct {
-	log     *slog.Logger
-	db      Pinger
-	engines []*engine.Engine
+	log      *slog.Logger
+	db       DB
+	registry *engine.Registry
 }
 
 // New returns the application's root handler. ui is the built frontend;
 // nil means it isn't embedded (development builds).
-func New(log *slog.Logger, db Pinger, engines []*engine.Engine, ui fs.FS) http.Handler {
-	s := &Server{log: log, db: db, engines: engines}
+func New(log *slog.Logger, db DB, registry *engine.Registry, ui fs.FS) http.Handler {
+	s := &Server{log: log, db: db, registry: registry}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/engines", s.listEngines)
+	mux.HandleFunc("PUT /api/engines/{id}", s.updateEngine)
+	mux.HandleFunc("POST /api/engines/{id}/reset", s.resetEngine)
+	mux.HandleFunc("GET /api/engines/{id}/options", s.engineOptions)
+	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("PUT /api/settings/{key}", s.putSetting)
 	mux.HandleFunc("GET /ws", s.ws)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -44,7 +51,9 @@ func New(log *slog.Logger, db Pinger, engines []*engine.Engine, ui fs.FS) http.H
 		root = staticHandler(ui)
 	}
 	mux.Handle("/", getOnly(root))
-	return localHostOnly(mux)
+	// No auth: block DNS rebinding (Host check) and cross-site writes
+	// (CSRF) from pages the user visits.
+	return localHostOnly(http.NewCrossOriginProtection().Handler(mux))
 }
 
 func getOnly(next http.Handler) http.Handler {
