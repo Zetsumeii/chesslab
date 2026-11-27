@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Zetsumeii/chesslab/internal/repertoire"
 	"github.com/Zetsumeii/chesslab/internal/store"
@@ -223,4 +224,47 @@ func (s *Server) deleteRepertoireBranch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
+}
+
+// ReviewDB is the part of the store the review handlers use.
+type ReviewDB interface {
+	RecordReview(ctx context.Context, repID int64, positionKey string, correct bool, playedUCI string, at time.Time) (store.ReviewStat, error)
+	ReviewStats(ctx context.Context, repID int64) ([]store.ReviewStat, error)
+}
+
+// recordReview stores the first answer given for a position in a review.
+func (s *Server) recordReview(w http.ResponseWriter, r *http.Request) {
+	id, ok := repID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		PositionKey string `json:"position_key"`
+		Correct     bool   `json:"correct"`
+		UCI         string `json:"uci"`
+	}
+	if !decodeJSON(w, r, &in, maxBody) {
+		return
+	}
+	if err := repertoire.ValidReview(in.PositionKey, in.UCI); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	st, err := s.db.RecordReview(r.Context(), id, in.PositionKey, in.Correct, in.UCI, time.Now())
+	if s.repErr(w, err, "record review") {
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) reviewStats(w http.ResponseWriter, r *http.Request) {
+	id, ok := repID(w, r)
+	if !ok {
+		return
+	}
+	stats, err := s.db.ReviewStats(r.Context(), id)
+	if s.repErr(w, err, "review stats") {
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
 }

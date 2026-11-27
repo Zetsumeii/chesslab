@@ -131,3 +131,15 @@ func Branch(moves []store.RepMove, fromKey, uci string) []store.RepMove {
 	}
 	return doomed
 }
+
+// ValidReview checks a review answer: a position key and the move played
+// (empty if none).
+func ValidReview(positionKey, uci string) error {
+	if _, err := sideOf(positionKey); err != nil {
+		return err
+	}
+	if uci != "" && !uciPattern.MatchString(uci) {
+		return fmt.Errorf("invalid move %q", uci)
+	}
+	return nil
+}

@@ -32,6 +32,7 @@ type DB interface {
 	analysis.Cache
 	analysis.GameStore
 	RepertoireDB
+	ReviewDB
 }
 
 // Importer fetches games from online sites (*importer.Client).
@@ -87,6 +88,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/repertoires/{id}/moves/delete", s.deleteRepertoireBranch)
 	mux.HandleFunc("PUT /api/repertoires/{id}/moves/main", s.setRepertoireMain)
 	mux.HandleFunc("PUT /api/repertoires/{id}/moves/comment", s.setRepertoireComment)
+	mux.HandleFunc("POST /api/repertoires/{id}/reviews", s.recordReview)
+	mux.HandleFunc("GET /api/repertoires/{id}/stats", s.reviewStats)
 	mux.HandleFunc("GET /ws", s.ws)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")

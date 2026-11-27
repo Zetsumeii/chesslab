@@ -8,7 +8,7 @@ import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
 import { GLYPHS, type Judgment, type Thresholds, judge, parseThresholds } from './annotate';
 import { api } from './api';
-import { Game, PROMOTION_ROLES } from './game';
+import { Game, PROMOTION_ROLES, positionKey } from './game';
 import { type GameSource, openGamesDialog } from './gamesdialog';
 import { EvalGraph } from './graph';
 import { AnalysisPanel } from './panel';
@@ -18,6 +18,8 @@ import { openEngineSettings, setEnabled } from './settings';
 import { AnalysisSocket } from './socket';
 import { type Color, REP_BRUSHES, lineMoves } from './repertoire';
 import { RepertoirePanel } from './reppanel';
+import type { ReviewMode } from './review';
+import { ReviewPanel } from './reviewpanel';
 
 /** Delay before analyzing a position, so fast navigation doesn't spam engines. */
 const ANALYZE_DEBOUNCE_MS = 100;
@@ -41,6 +43,7 @@ const ui = {
   analysisOn: el<HTMLInputElement>('analysis-on'),
   graph: el<HTMLDivElement>('graph'),
   repContainer: el<HTMLDivElement>('rep-container'),
+  reviewContainer: el<HTMLDivElement>('review-container'),
   modeAnalysis: el<HTMLButtonElement>('mode-analysis'),
   modeRep: el<HTMLButtonElement>('mode-rep'),
   mainlineBtn: el<HTMLButtonElement>('btn-mainline'),
@@ -103,6 +106,12 @@ function onPositionChanged(): void {
   clearTimeout(analyzeTimer);
   socket.invalidate(); // drop results for the previous position right away
   const fen = game.fen();
+  if (mode === 'review') {
+    // No engine hints while being tested.
+    panel.reset(fen);
+    socket.stop();
+    return;
+  }
   const ids = engines.filter((e) => e.enabled && e.id !== jobEngine).map((e) => e.id);
   if (!ui.analysisOn.checked || ids.length === 0) {
     panel.reset(fen, jobEngine && ui.analysisOn.checked ? 'Engine busy with the game analysis' : '');
@@ -368,6 +377,10 @@ function onBoardMove(orig: Key, dest: Key): void {
 
 /** Plays a move on the board (and records it in repertoire edit mode). */
 function playMove(from: SquareName, to: SquareName, role?: Role): void {
+  if (mode === 'review') {
+    reviewPanel.onMove(from, to, role);
+    return;
+  }
   const before = game.fen();
   const ply = game.play(from, to, role);
   if (ply && mode === 'rep') repPanel.played(before, ply);
@@ -535,7 +548,7 @@ function setOrientation(color: Color): void {
 
 // --- modes: analysis / repertoire ---------------------------------------------
 
-type Mode = 'analysis' | 'rep';
+type Mode = 'analysis' | 'rep' | 'review';
 let mode: Mode = 'analysis';
 /** The other mode's board state, restored when switching back. */
 let parked: { game: Game; gameId: number | undefined; evals: (Eval | undefined)[]; orientation: Color } | undefined;
@@ -553,10 +566,66 @@ const repPanel = new RepertoirePanel({
     settings.repertoire = String(id);
     api('PUT', '/api/settings/repertoire', { value: String(id) }).catch(() => {});
   },
+  onReview: startReview,
 });
 ui.repContainer.append(repPanel.el);
 
+// --- review -------------------------------------------------------------------
+
+/** The repertoire board, restored after a review. */
+let beforeReview: Game | undefined;
+
+const reviewPanel = new ReviewPanel({
+  showGame(g, animate) {
+    game = g;
+    if (animate) {
+      sync();
+    } else {
+      cg.set({ animation: { enabled: false } });
+      sync();
+      cg.set({ animation: { enabled: true } });
+    }
+  },
+  setShapes: (shapes) => panel.setExtraShapes(shapes),
+  record(positionKey, correct, uci) {
+    const book = repPanel.currentBook;
+    if (!book) return;
+    api('POST', `/api/repertoires/${book.rep.id}/reviews`, { position_key: positionKey, correct, uci }).catch((e: unknown) => {
+      ui.status.textContent = `Could not save the review: ${e instanceof Error ? e.message : String(e)}`;
+    });
+  },
+  exit: exitReview,
+});
+ui.reviewContainer.append(reviewPanel.el);
+
+function startReview(rmode: ReviewMode, fromHere: boolean): void {
+  const book = repPanel.currentBook;
+  if (!book || mode !== 'rep') return;
+  cancelPromotion();
+  const root = fromHere ? positionKey(game.fen()) : undefined;
+  beforeReview = game;
+  mode = 'review';
+  document.body.classList.add('reviewing');
+  ui.repContainer.hidden = true;
+  ui.reviewContainer.hidden = false;
+  setOrientation(book.rep.color);
+  reviewPanel.start(book, rmode, root);
+}
+
+function exitReview(): void {
+  if (mode !== 'review') return;
+  mode = 'rep';
+  document.body.classList.remove('reviewing');
+  ui.reviewContainer.hidden = true;
+  ui.repContainer.hidden = false;
+  panel.setExtraShapes([]);
+  game = beforeReview ?? new Game();
+  sync();
+  void repPanel.refreshStats();
+}
+
 function setMode(next: Mode): void {
+  if (mode === 'review') reviewPanel.stop(); // back to 'rep'
   if (next === mode) return;
   cancelPromotion();
   if (jobEngine) {
@@ -623,6 +692,16 @@ document.addEventListener('keydown', (e) => {
   const t = e.target;
   if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+  if (mode === 'review') {
+    // While reviewing, navigation would give the answers away.
+    if (e.key === 'Escape') reviewPanel.stop();
+    else if (e.key === 'f') flip();
+    else if (e.key === 'h') reviewPanel.reveal();
+    else if (e.key === 'r') setMode('analysis');
+    else return;
+    e.preventDefault();
+    return;
+  }
   let handled = true;
   switch (e.key) {
     case 'ArrowLeft':

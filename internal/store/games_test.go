@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestAnalysisCacheKeepsDeepest(t *testing.T) {
@@ -189,5 +190,58 @@ func TestRepertoires(t *testing.T) {
 	}
 	if _, err := s.CreateRepertoire(ctx, "x", "green"); err == nil {
 		t.Error("accepted an invalid color")
+	}
+}
+
+func TestReviewStats(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	id, err := s.CreateRepertoire(ctx, "R", "white")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRepertoireMoves(ctx, id, []RepMove{
+		{FromKey: "S", UCI: "e2e4", SAN: "e4", ToKey: "A", IsUserMove: true},
+		{FromKey: "A", UCI: "e7e5", SAN: "e5", ToKey: "B"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	steps := []struct {
+		correct              bool
+		attempts, fails, str int
+	}{
+		{true, 1, 0, 1},
+		{true, 2, 0, 2},
+		{false, 3, 1, 0},
+		{true, 4, 1, 1},
+	}
+	for i, st := range steps {
+		got, err := s.RecordReview(ctx, id, "S", st.correct, "e2e4", now.Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Attempts != st.attempts || got.Failures != st.fails || got.Streak != st.str || *got.LastCorrect != st.correct {
+			t.Errorf("step %d: %+v", i, got)
+		}
+	}
+	// Positions where the user has no move can't be reviewed.
+	if _, err := s.RecordReview(ctx, id, "A", true, "", now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("opponent position: err = %v", err)
+	}
+	stats, err := s.ReviewStats(ctx, id)
+	if err != nil || len(stats) != 1 || *stats[0].LastReviewedAt != now.Add(3*time.Minute).Unix() || stats[0].DueAt != nil {
+		t.Fatalf("stats = %+v, %v", stats, err)
+	}
+	var logged int
+	if err := s.db.QueryRow(`SELECT count(*) FROM review_log WHERE repertoire_id = ?`, id).Scan(&logged); err != nil || logged != 4 {
+		t.Errorf("log rows = %d, %v", logged, err)
+	}
+	// Deleting the repertoire deletes its stats and log.
+	if err := s.DeleteRepertoire(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM review_log`).Scan(&logged); err != nil || logged != 0 {
+		t.Errorf("log rows after delete = %d, %v", logged, err)
 	}
 }

@@ -40,7 +40,19 @@ Early development. Working today:
   replies) with arrows on the board; mark a main move, comment moves, or delete a branch (lines
   still reachable through a transposition are kept). Engine analysis keeps working while you build.
 
-Coming next: repertoire review (random positions and random lines).
+- **Repertoire review** (from the Repertoire tab), optionally restricted to the part after the
+  current position:
+  - *Positions*: every position where you have a move, once, in random order. The opponent's last
+    move is animated, then you play.
+  - *Lines*: random lines; the opponent picks among your prepared replies, you play your moves
+    until the line ends.
+
+  Any of your repertoire moves counts as correct (you're told when it isn't the main one). A wrong
+  move is taken back and the expected move is shown with an arrow; you play it to continue, and
+  the position comes back later in the session. Engines and arrows are hidden while reviewing.
+  Each position keeps statistics (reviews, misses, last review), shown in the explorer.
+
+Coming next: spaced repetition, Maia.
 
 ## Usage
 
@@ -53,6 +65,7 @@ Play moves by dragging pieces. Analysis restarts on every new position.
 | Backspace | take back (inside a loaded game: step back) |
 | o | open a game |
 | r | switch between Analysis and Repertoire |
+| h / Esc | during a review: show the answer / stop |
 | f | flip the board |
 | a | toggle engine analysis |
 | 1-9 | turn engine 1-9 on or off (in panel order) |
@@ -151,7 +164,7 @@ internal/uci/       generic UCI client (one engine process per client)
 internal/engine/    engine definitions and registry, process lifecycle (auto-restart, live settings)
 internal/analysis/  live analysis, analysis cache, full-game analysis jobs, info throttling
 internal/importer/  Lichess and Chess.com game fetching
-internal/repertoire/ repertoire rules: user moves, validation, branch deletion
+internal/repertoire/ repertoire rules: user moves, validation, branch deletion, reviews
 internal/store/     SQLite, embedded migrations, queries
 testdata/fakeengine fake UCI engine used by the tests
 web/                TypeScript + Vite frontend (chessground board, chessops rules)

@@ -72,6 +72,23 @@ func TestRepertoireAPI(t *testing.T) {
 	doJSON(t, http.MethodPut, base+"/moves/main", ref("a2a3", keyStart), http.StatusNotFound, nil)
 	doJSON(t, http.MethodPut, base+"/moves/comment", fmt.Sprintf(`{"from_key":%q,"uci":"e7e5","comment":"Open game"}`, keyE4), http.StatusNoContent, nil)
 
+	// Reviews: only positions where the user (Black) has a move.
+	var st struct {
+		Attempts, Failures int
+	}
+	doJSON(t, http.MethodPost, base+"/reviews", fmt.Sprintf(`{"position_key":%q,"correct":false,"uci":"d7d5"}`, keyE4), http.StatusOK, &st)
+	doJSON(t, http.MethodPost, base+"/reviews", fmt.Sprintf(`{"position_key":%q,"correct":true,"uci":"c7c5"}`, keyE4), http.StatusOK, &st)
+	if st.Attempts != 2 || st.Failures != 1 {
+		t.Errorf("stats = %+v", st)
+	}
+	doJSON(t, http.MethodPost, base+"/reviews", fmt.Sprintf(`{"position_key":%q,"correct":true}`, keyStart), http.StatusNotFound, nil)
+	doJSON(t, http.MethodPost, base+"/reviews", `{"position_key":"junk","correct":true}`, http.StatusBadRequest, nil)
+	var stats []map[string]any
+	doJSON(t, http.MethodGet, base+"/stats", "", http.StatusOK, &stats)
+	if len(stats) != 1 || stats[0]["position_key"] != keyE4 || stats[0]["attempts"] != float64(2) {
+		t.Errorf("stats = %v", stats)
+	}
+
 	// Deleting 1. e4 removes everything below it.
 	var deleted struct{ Deleted int }
 	doJSON(t, http.MethodPost, base+"/moves/delete", ref("e2e4", keyStart), http.StatusOK, &deleted)

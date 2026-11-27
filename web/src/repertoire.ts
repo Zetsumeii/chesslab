@@ -33,6 +33,8 @@ export interface RepMove extends RepMoveIn {
   created_at: number;
 }
 
+export const INITIAL_KEY = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+
 /** A FEN for a position key (move counters don't matter). */
 export const keyToFen = (key: string) => `${key} 0 1`;
 
@@ -42,6 +44,7 @@ export const isTurnOf = (key: string, color: Color) => key.split(' ')[1] === col
 /** Moves of a repertoire indexed by position, for instant lookups. */
 export class RepertoireBook {
   private byFrom = new Map<string, RepMove[]>();
+  private byTo = new Map<string, RepMove[]>();
 
   constructor(
     readonly rep: Repertoire,
@@ -54,6 +57,44 @@ export class RepertoireBook {
     const list = this.byFrom.get(m.from_key);
     if (list) list.push(m);
     else this.byFrom.set(m.from_key, [m]);
+    const incoming = this.byTo.get(m.to_key);
+    if (incoming) incoming.push(m);
+    else this.byTo.set(m.to_key, [m]);
+  }
+
+  /** Moves leading to a position. */
+  incoming(key: string): RepMove[] {
+    return this.byTo.get(key) ?? [];
+  }
+
+  /** The user's moves from a position (main first). */
+  userMoves(key: string): RepMove[] {
+    return this.movesFrom(key).filter((m) => m.is_user_move);
+  }
+
+  /** The opponent's moves from a position. */
+  opponentMoves(key: string): RepMove[] {
+    return this.movesFrom(key).filter((m) => !m.is_user_move);
+  }
+
+  /** Starting points: positions no move leads to, and the initial position. */
+  roots(): string[] {
+    return [...this.byFrom.keys()].filter((k) => !this.byTo.has(k) || k === INITIAL_KEY);
+  }
+
+  /** Positions reachable from the given ones (included). */
+  reachable(from: readonly string[]): Set<string> {
+    const seen = new Set(from);
+    const queue = [...from];
+    for (let key = queue.pop(); key !== undefined; key = queue.pop()) {
+      for (const m of this.byFrom.get(key) ?? []) {
+        if (!seen.has(m.to_key)) {
+          seen.add(m.to_key);
+          queue.push(m.to_key);
+        }
+      }
+    }
+    return seen;
   }
 
   get size(): number {
@@ -170,6 +211,7 @@ export const REP_BRUSHES: DrawBrush[] = [
   { key: 'rep-main', color: '#1f5fd6', opacity: 0.75, lineWidth: 11 },
   { key: 'rep-alt', color: '#1f5fd6', opacity: 0.4, lineWidth: 7 },
   { key: 'rep-opp', color: '#7a7a7a', opacity: 0.45, lineWidth: 6 },
+  { key: 'review-hint', color: '#15781b', opacity: 0.85, lineWidth: 12 },
 ];
 
 /** Arrows for the repertoire moves from the current position. */

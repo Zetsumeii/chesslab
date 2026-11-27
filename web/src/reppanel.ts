@@ -1,5 +1,6 @@
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { api } from './api';
+import type { ReviewMode } from './review';
 import { formDialog } from './dialogs';
 import { positionKey } from './game';
 import {
@@ -24,6 +25,21 @@ export interface RepPanelCallbacks {
   currentLine(): RepMoveIn[];
   /** Persist the last opened repertoire. */
   remember(id: number): void;
+  /** Start a review (from the current position if fromHere). */
+  onReview(mode: ReviewMode, fromHere: boolean): void;
+}
+
+interface ReviewStat {
+  position_key: string;
+  attempts: number;
+  failures: number;
+  last_reviewed_at?: number;
+}
+
+/** "today", "yesterday", "3 days ago". */
+function ago(unixSeconds: number): string {
+  const days = Math.floor((Date.now() / 1000 - unixSeconds) / 86400);
+  return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
@@ -47,6 +63,8 @@ export class RepertoirePanel {
   private readonly info = h('p', 'rep-info');
   private readonly list = h('ol', 'rep-moves');
   private readonly message = h('p', 'rep-msg');
+  private readonly fromHere = h('input');
+  private stats = new Map<string, ReviewStat>();
   private repertoires: Repertoire[] = [];
   private book: RepertoireBook | undefined;
   private key = '';
@@ -74,7 +92,18 @@ export class RepertoirePanel {
     );
     const actions = h('div', 'rep-actions');
     actions.append(edit, btn('Add line', 'Add the current line to the repertoire', () => void this.add(this.cb.currentLine())));
-    this.el.append(top, actions, this.info, this.list, this.message);
+    this.fromHere.type = 'checkbox';
+    const here = h('label', 'check', ' from this position');
+    here.prepend(this.fromHere);
+    here.title = 'Only review the part of the repertoire after the current position';
+    const review = h('div', 'rep-actions rep-review');
+    review.append(
+      h('span', 'muted', 'Review:'),
+      btn('Positions', 'Every position where you have a move, in random order', () => this.cb.onReview('positions', this.fromHere.checked)),
+      btn('Lines', 'Random lines: the opponent picks among your prepared replies', () => this.cb.onReview('lines', this.fromHere.checked)),
+      here,
+    );
+    this.el.append(top, actions, review, this.info, this.list, this.message);
     this.select.addEventListener('change', () => void this.open(Number(this.select.value)));
   }
 
@@ -84,6 +113,23 @@ export class RepertoirePanel {
 
   get color(): Color | undefined {
     return this.book?.rep.color;
+  }
+
+  get currentBook(): RepertoireBook | undefined {
+    return this.book;
+  }
+
+  /** Reloads review statistics (after a review). */
+  async refreshStats(): Promise<void> {
+    const book = this.book;
+    if (!book) return;
+    try {
+      const list = await api<ReviewStat[]>('GET', `/api/repertoires/${book.rep.id}/stats`);
+      this.stats = new Map(list.map((st) => [st.position_key, st]));
+    } catch {
+      this.stats = new Map();
+    }
+    this.render();
   }
 
   /** Loads the repertoire list and opens `preferred` (or the first one). */
@@ -130,6 +176,7 @@ export class RepertoirePanel {
       return;
     }
     this.select.value = String(id);
+    void this.refreshStats();
     if (switched) {
       // A reload of the same repertoire keeps the board where it is.
       this.message.textContent = '';
@@ -180,10 +227,18 @@ export class RepertoirePanel {
       moves.length === 0
         ? `Not in the repertoire (${book.size} ${book.size === 1 ? 'move' : 'moves'} in total).`
         : mine
-          ? `Your move: ${moves.length} in the repertoire.`
+          ? `Your move: ${moves.length} in the repertoire.${this.statText()}`
           : `Opponent's move: ${moves.length} ${moves.length === 1 ? 'reply' : 'replies'} prepared.`;
     this.list.replaceChildren(...moves.map((m) => this.renderMove(m)));
     this.cb.onShapes(repertoireShapes(moves));
+  }
+
+  private statText(): string {
+    const st = this.stats.get(this.key);
+    if (!st) return ' Never reviewed.';
+    const misses = st.failures ? `, ${st.failures} missed` : '';
+    const last = st.last_reviewed_at ? `, last ${ago(st.last_reviewed_at)}` : '';
+    return ` Reviewed ${st.attempts}×${misses}${last}.`;
   }
 
   private renderMove(m: RepMove): HTMLLIElement {

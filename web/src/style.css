@@ -831,3 +831,54 @@ dialog.settings textarea {
   border: 1px solid var(--border);
   border-radius: 4px;
 }
+
+/* Review */
+body.reviewing #engines,
+body.reviewing .game-panel,
+body.reviewing .controls,
+body.reviewing #game-info,
+body.reviewing .evalbar,
+body.reviewing .graph-wrap,
+body.reviewing .fen {
+  display: none;
+}
+
+.review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.review-panel h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.review-panel progress {
+  width: 100%;
+}
+
+.review-progress {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.review-msg {
+  margin: 0;
+  min-height: 2.8em;
+  font-size: 15px;
+}
+
+.review-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.rep-review {
+  font-size: 13px;
+}
