@@ -7,6 +7,10 @@
   </head>
   <body>
     <main class="layout">
+      <div id="evalbar" class="evalbar" title="Evaluation (main engine)">
+        <div class="evalbar-fill"></div>
+        <span class="evalbar-label"></span>
+      </div>
       <div class="board-wrap">
         <div id="board"></div>
         <div id="promotion" class="promotion" hidden></div>
@@ -16,8 +20,10 @@
           <button id="btn-undo" title="Undo (Backspace)">Undo</button>
           <button id="btn-flip" title="Flip board (f)">Flip</button>
           <button id="btn-reset" title="New game">Reset</button>
+          <label class="toggle" title="Engine analysis (a)"><input id="analysis-on" type="checkbox" checked /> Analysis</label>
         </div>
         <p id="status" class="status"></p>
+        <section id="engines" class="engines"></section>
         <ol id="moves" class="moves"></ol>
         <label class="fen">FEN <input id="fen" spellcheck="false" title="Paste a FEN and press Enter" /></label>
         <p id="server" class="server">server: …</p>

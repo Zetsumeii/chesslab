@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Zetsumeii/chesslab/internal/engine"
 )
 
 // Pinger reports whether the database is reachable.
@@ -20,16 +22,19 @@ type Pinger interface {
 
 // Server holds the handlers' dependencies.
 type Server struct {
-	log *slog.Logger
-	db  Pinger
+	log     *slog.Logger
+	db      Pinger
+	engines []*engine.Engine
 }
 
 // New returns the application's root handler. ui is the built frontend;
 // nil means it isn't embedded (development builds).
-func New(log *slog.Logger, db Pinger, ui fs.FS) http.Handler {
-	s := &Server{log: log, db: db}
+func New(log *slog.Logger, db Pinger, engines []*engine.Engine, ui fs.FS) http.Handler {
+	s := &Server{log: log, db: db, engines: engines}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/engines", s.listEngines)
+	mux.HandleFunc("GET /ws", s.ws)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

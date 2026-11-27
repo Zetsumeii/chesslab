@@ -40,7 +40,7 @@ func TestRoutes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), tt.db, testUI)
+			h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), tt.db, nil, testUI)
 			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			req.Host = tt.host
 			rec := httptest.NewRecorder()
@@ -59,7 +59,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestNoUI(t *testing.T) {
-	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), fakeDB{}, nil)
+	h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), fakeDB{}, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "127.0.0.1:8080"
 	rec := httptest.NewRecorder()

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Zetsumeii/chesslab/internal/api"
+	"github.com/Zetsumeii/chesslab/internal/engine"
 	"github.com/Zetsumeii/chesslab/internal/store"
 	"github.com/Zetsumeii/chesslab/web"
 )
@@ -49,6 +50,21 @@ func run() error {
 	}
 	defer st.Close()
 
+	engines := make([]*engine.Engine, 0, len(cfg.Engines))
+	for _, d := range cfg.Engines {
+		e := engine.New(d, log)
+		engines = append(engines, e)
+		defer e.Close()
+		if d.Enabled {
+			// Start enabled engines now so the first analysis is fast.
+			go func() {
+				if err := e.Warm(ctx); err != nil {
+					log.Error("engine failed to start", "engine", d.ID, "path", d.Path, "err", err)
+				}
+			}()
+		}
+	}
+
 	ui := web.Dist()
 	if ui == nil {
 		log.Info("frontend not embedded (dev build): use Vite at http://127.0.0.1:5173")
@@ -59,8 +75,11 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           api.New(log, st, ui),
+		Handler:           api.New(log, st, engines, ui),
 		ReadHeaderTimeout: 5 * time.Second,
+		// Request contexts end on shutdown, which also closes WebSockets
+		// (Shutdown doesn't wait for hijacked connections).
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	log.Info("listening", "url", "http://"+ln.Addr().String(), "db", cfg.Database.Path, "engines", len(cfg.Engines))
 

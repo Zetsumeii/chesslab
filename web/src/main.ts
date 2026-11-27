@@ -7,6 +7,12 @@ import { Chessground } from '@lichess-org/chessground';
 import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
 import { Game, PROMOTION_ROLES } from './game';
+import { AnalysisPanel } from './panel';
+import type { EngineView } from './protocol';
+import { AnalysisSocket } from './socket';
+
+/** Delay before analyzing a position, so fast navigation doesn't spam engines. */
+const ANALYZE_DEBOUNCE_MS = 100;
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -21,6 +27,9 @@ const ui = {
   moves: el<HTMLOListElement>('moves'),
   fen: el<HTMLInputElement>('fen'),
   server: el<HTMLParagraphElement>('server'),
+  engines: el<HTMLElement>('engines'),
+  evalbar: el<HTMLDivElement>('evalbar'),
+  analysisOn: el<HTMLInputElement>('analysis-on'),
 };
 
 let game = new Game();
@@ -30,7 +39,61 @@ const cg = Chessground(ui.board, {
   premovable: { enabled: false },
   highlight: { lastMove: true, check: true },
   animation: { duration: 150 },
+  drawable: { enabled: true, visible: true },
 });
+
+// --- analysis ---------------------------------------------------------------
+
+let panel: AnalysisPanel | undefined;
+let analyzeTimer = 0;
+
+const socket = new AnalysisSocket(
+  (msg) => panel?.handle(msg),
+  (connected) => {
+    ui.server.textContent = connected ? 'server: connected' : 'server: disconnected, retrying…';
+  },
+);
+
+/** Called on every position change: clear stale results, then analyze. */
+function onPositionChanged(): void {
+  clearTimeout(analyzeTimer);
+  socket.invalidate(); // drop results for the previous position right away
+  if (!panel) return;
+  const fen = game.fen();
+  if (!ui.analysisOn.checked || !panel.hasEngines) {
+    panel.reset(fen);
+    socket.stop();
+    return;
+  }
+  if (game.outcome()) {
+    panel.reset(fen, 'Game over');
+    socket.stop();
+    return;
+  }
+  panel.reset(fen);
+  analyzeTimer = window.setTimeout(() => socket.analyze(fen), ANALYZE_DEBOUNCE_MS);
+}
+
+async function initAnalysis(): Promise<void> {
+  let defs: EngineView[];
+  try {
+    const res = await fetch('/api/engines');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    defs = (await res.json()) as EngineView[];
+  } catch (e) {
+    ui.engines.textContent = `Could not load engines: ${e instanceof Error ? e.message : String(e)}`;
+    return;
+  }
+  panel = new AnalysisPanel(
+    cg,
+    ui.engines,
+    { fill: ui.evalbar.querySelector('.evalbar-fill')!, label: ui.evalbar.querySelector('.evalbar-label')! },
+    defs,
+  );
+  onPositionChanged();
+}
+
+// --- board and game ---------------------------------------------------------
 
 function onBoardMove(orig: Key, dest: Key): void {
   const from = orig as SquareName;
@@ -55,10 +118,11 @@ function sync(): void {
     lastMove: last ? [last.from, last.to] : undefined,
     movable: { color: over ? undefined : turn, dests: over ? new Map() : game.dests() },
   });
-  renderPanel();
+  renderSide();
+  onPositionChanged();
 }
 
-function renderPanel(): void {
+function renderSide(): void {
   const outcome = game.outcome();
   if (!outcome) {
     ui.status.textContent = `${game.turn()} to move${game.isCheck() ? ' (check)' : ''}`;
@@ -146,10 +210,16 @@ function reset(fen?: string): void {
   sync();
 }
 
+function flip(): void {
+  cg.toggleOrientation();
+  ui.evalbar.classList.toggle('flipped', cg.state.orientation === 'black');
+}
+
 ui.promotion.addEventListener('click', cancelPromotion);
 el('btn-undo').addEventListener('click', undo);
-el('btn-flip').addEventListener('click', () => cg.toggleOrientation());
+el('btn-flip').addEventListener('click', flip);
 el('btn-reset').addEventListener('click', () => reset());
+ui.analysisOn.addEventListener('change', onPositionChanged);
 ui.fen.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     reset(ui.fen.value);
@@ -161,17 +231,12 @@ document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape') cancelPromotion();
   else if (e.key === 'Backspace') undo();
-  else if (e.key === 'f') cg.toggleOrientation();
+  else if (e.key === 'f') flip();
+  else if (e.key === 'a') {
+    ui.analysisOn.checked = !ui.analysisOn.checked;
+    onPositionChanged();
+  }
 });
 
-async function checkServer(): Promise<void> {
-  try {
-    const res = await fetch('/api/health');
-    ui.server.textContent = res.ok ? 'server: ok' : `server: error ${res.status}`;
-  } catch {
-    ui.server.textContent = 'server: unreachable';
-  }
-}
-
 sync();
-void checkServer();
+void initAnalysis();

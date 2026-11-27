@@ -10,8 +10,8 @@ addr = "127.0.0.1:8080"
 # directory you start chesslab from.
 path = "chesslab.db"
 
-# Engines are used from phase 2 on. Any UCI engine works; declare one
-# [[engines]] block per engine. Engines are not bundled: see the README.
+# Any UCI engine works: declare one [[engines]] block per engine.
+# Engines are not bundled: see the README.
 #
 #   id           short unique id (a-z, 0-9, '_', '-')
 #   path         engine binary (absolute path, or a name found in $PATH)

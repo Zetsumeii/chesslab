@@ -33,7 +33,7 @@ body {
 .layout {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 12px;
   padding: 16px;
   align-items: flex-start;
 }
@@ -106,8 +106,8 @@ button:hover {
 .moves {
   margin: 0;
   padding: 8px 8px 8px 40px;
-  min-height: 120px;
-  max-height: 40vh;
+  min-height: 80px;
+  max-height: 30vh;
   overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -140,4 +140,144 @@ button:hover {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  cursor: pointer;
+}
+
+/* Eval bar: White's share grows from the bottom (from the top when flipped). */
+.evalbar {
+  position: relative;
+  width: 20px;
+  height: min(92vmin, 720px);
+  background: #3a3935;
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.evalbar.flipped {
+  justify-content: flex-start;
+}
+
+.evalbar-fill {
+  height: 50%;
+  background: #f0f0ec;
+  transition: height 0.3s ease-out;
+}
+
+.evalbar-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  color: #888;
+  mix-blend-mode: difference;
+  writing-mode: vertical-rl;
+}
+
+.engines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.analysis-msg:empty {
+  display: none;
+}
+
+.analysis-msg {
+  margin: 0;
+  color: var(--muted);
+}
+
+.engine {
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.engine-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  align-self: center;
+}
+
+.engine-score {
+  font-weight: 700;
+  font-size: 16px;
+}
+
+.engine-meta,
+.engine-wdl,
+.engine-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.engine-meta {
+  margin-left: auto;
+}
+
+.engine-status.error {
+  color: #d04040;
+}
+
+.engine-wdl:empty,
+.engine-status:empty {
+  display: none;
+}
+
+.engine-lines {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 13px;
+}
+
+.engine-lines li {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 1.4em;
+}
+
+.engine-lines li.empty {
+  opacity: 0.4;
+}
+
+.line-score {
+  min-width: 4.5em;
+  font-weight: 600;
+}
+
+.line-pv {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.muted {
+  color: var(--muted);
 }
