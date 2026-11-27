@@ -44,8 +44,9 @@ Early development. Working today:
   current position:
   - *Positions*: every position where you have a move, once, in random order. The opponent's last
     move is animated, then you play.
-  - *Lines*: random lines; the opponent picks among your prepared replies, you play your moves
-    until the line ends.
+  - *Lines*: each of your lines once, in random order; the opponent picks among your prepared
+    replies (toward lines not played yet), you play your moves until the line ends. A line
+    follows your main moves; lines reached by transposition count once.
 
   Any of your repertoire moves counts as correct (you're told when it isn't the main one). A wrong
   move is taken back and the expected move is shown with an arrow; you play it to continue, and

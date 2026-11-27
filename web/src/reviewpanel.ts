@@ -20,7 +20,7 @@ const MIN_REPLY_WEIGHT = 0.5;
 
 const MODE_TITLES: Record<ReviewMode, string> = {
   positions: 'random positions',
-  lines: 'random lines',
+  lines: 'each line once',
   due: 'due today',
 };
 

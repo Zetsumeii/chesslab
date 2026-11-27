@@ -103,7 +103,7 @@ export class RepertoirePanel {
       h('span', 'muted', 'Review:'),
       this.dueBtn,
       btn('Positions', 'Every position where you have a move, in random order', () => this.cb.onReview('positions', this.fromHere.checked)),
-      btn('Lines', 'Random lines: the opponent picks among your prepared replies', () =>
+      btn('Lines', 'Each of your lines once, in random order: the opponent picks among your prepared replies', () =>
         this.cb.onReview('lines', this.fromHere.checked, this.opponent.value || undefined),
       ),
       this.opponent,

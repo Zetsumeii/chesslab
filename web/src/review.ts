@@ -8,8 +8,6 @@ export interface Schedule {
 }
 
 export interface SessionOptions {
-  /** Lines mode: number of lines. */
-  lines?: number;
   rng?: () => number;
   /** Due mode: FSRS schedule per position key; missing = never reviewed. */
   schedule?: ReadonlyMap<string, Schedule>;
@@ -81,18 +79,18 @@ export function weightedPick<T>(items: readonly T[], weights: readonly number[],
  *
  * - positions: every position where you have a move, once, in random
  *   order;
- * - lines: random lines from the root: the opponent picks among its
- *   prepared replies, you play your move, until the line ends;
+ * - lines: every line of the repertoire once, in random order: the
+ *   opponent picks among its prepared replies that lead to lines not
+ *   played yet, you play your moves, until the line ends;
  * - due: the positions FSRS scheduled for today (most overdue first), then
  *   some never-reviewed ones.
  *
  * A missed position comes back later in the session.
  */
 export class ReviewSession {
-  /** Positions mode: number of positions; lines mode: number of lines. */
+  /** Number of positions, or of lines in lines mode. */
   readonly total: number;
   readonly stats = { cards: 0, correct: 0, wrong: 0 };
-  linesDone = 0;
 
   private readonly rng: () => number;
   private readonly weigh: SessionOptions['weigh'];
@@ -104,6 +102,9 @@ export class ReviewSession {
   /** Lines mode: position after the user's last move, while a line goes on. */
   private linePos: string | undefined;
   private plies = 0;
+  /** Lines mode: where each line ends (identifies the line), and those played. */
+  private ends = new Set<string>();
+  private played = new Set<string>();
 
   constructor(
     private readonly book: RepertoireBook,
@@ -123,8 +124,65 @@ export class ReviewSession {
     } else {
       // Only start lines where there is something to play.
       this.roots = this.roots.filter((r) => this.isUserTurn(r) || this.lineStarts(r).length > 0);
-      this.total = this.roots.length ? (opts.lines ?? 10) : 0;
+      this.collectEnds();
+      this.total = this.ends.size;
     }
+  }
+
+  /** Lines played so far (lines mode). */
+  get linesDone(): number {
+    return this.played.size;
+  }
+
+  /** Prepared replies from a position that lead to a position to play. */
+  private continuations(key: string): RepMove[] {
+    return this.book.opponentMoves(key).filter((m) => this.isUserTurn(m.to_key));
+  }
+
+  /** Where the user's main move from a position leads. */
+  private mainTarget(key: string): string | undefined {
+    return this.book.userMoves(key)[0]?.to_key; // userMoves lists the main move first
+  }
+
+  /**
+   * Finds every line end reachable from the roots: a position after one of
+   * your main moves where no prepared reply continues. A line is identified
+   * by its end, so transpositions into the same line count once.
+   */
+  private collectEnds(): void {
+    const seen = new Set<string>();
+    const stack = [...this.roots];
+    for (let key = stack.pop(); key !== undefined; key = stack.pop()) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (this.isUserTurn(key)) {
+        const to = this.mainTarget(key);
+        if (to !== undefined) stack.push(to);
+        continue;
+      }
+      const next = this.continuations(key);
+      if (next.length === 0) this.ends.add(key);
+      else for (const r of next) stack.push(r.to_key);
+    }
+  }
+
+  /** Whether a line not played yet goes through `key` (following main moves). */
+  private isOpen(key: string, memo = new Map<string, boolean>(), path = new Set<string>()): boolean {
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    if (path.has(key)) return false; // a cycle: no new line that way
+    path.add(key);
+    let open: boolean;
+    if (this.isUserTurn(key)) {
+      const to = this.mainTarget(key);
+      open = to !== undefined && this.isOpen(to, memo, path);
+    } else {
+      const next = this.continuations(key);
+      open = next.length === 0 ? this.ends.has(key) && !this.played.has(key) : next.some((r) => this.isOpen(r.to_key, memo, path));
+    }
+    path.delete(key);
+    memo.set(key, open);
+    return open;
   }
 
   get current(): Card | undefined {
@@ -178,7 +236,7 @@ export class ReviewSession {
     if (this.mode !== 'lines') return [];
     if (this.linePos !== undefined) return [this.linePos];
     if (this.retry.length) return [];
-    return this.roots.filter((r) => !this.isUserTurn(r));
+    return this.roots.filter((r) => !this.isUserTurn(r) && this.isOpen(r));
   }
 
   private chooseReply(fromKey: string, replies: readonly RepMove[]): RepMove {
@@ -195,22 +253,31 @@ export class ReviewSession {
     if (this.linePos !== undefined) {
       const pos = this.linePos;
       this.linePos = undefined;
-      const replies = this.book.opponentMoves(pos);
-      if (replies.length && this.plies < MAX_LINE_PLIES) {
-        const r = this.chooseReply(pos, replies);
-        this.plies++;
-        if (this.isUserTurn(r.to_key)) return { key: r.to_key, parent: r, fresh: false, inLine: true };
+      const next = this.continuations(pos);
+      if (next.length === 0) {
+        if (this.ends.has(pos)) this.played.add(pos); // the line is done
+      } else if (this.plies < MAX_LINE_PLIES) {
+        // Go on toward a line not played yet. If there is none (you left
+        // your main moves into lines already played), the line stops here.
+        const memo = new Map<string, boolean>();
+        const open = next.filter((r) => this.isOpen(r.to_key, memo));
+        if (open.length) {
+          const r = this.chooseReply(pos, open);
+          this.plies++;
+          return { key: r.to_key, parent: r, fresh: false, inLine: true };
+        }
       }
-      this.linesDone++; // the line ends here
     }
     // Between lines: positions missed during the line come back first.
     const missed = this.retry.shift();
     if (missed) return missed;
-    if (this.linesDone >= this.total) return undefined;
+    const roots = this.roots.filter((r) => this.isOpen(r));
+    if (roots.length === 0) return undefined; // every line played
     this.plies = 0;
-    const root = pick(this.roots, this.rng);
+    const root = pick(roots, this.rng);
     if (this.isUserTurn(root)) return { key: root, fresh: true, inLine: true };
-    const r = this.chooseReply(root, this.lineStarts(root));
+    const memo = new Map<string, boolean>();
+    const r = this.chooseReply(root, this.lineStarts(root).filter((m) => this.isOpen(m.to_key, memo)));
     this.plies = 1;
     return { key: r.to_key, parent: r, fresh: true, inLine: true };
   }

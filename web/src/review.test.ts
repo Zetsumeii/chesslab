@@ -93,28 +93,59 @@ describe('positions mode', () => {
 });
 
 describe('lines mode', () => {
-  it('plays random lines to their end', () => {
-    const book = whiteBook();
-    const s = new ReviewSession(book, 'lines', undefined, { lines: 6, rng: seeded(6) });
-    expect(s.total).toBe(6);
+  /** Plays a whole session with the main moves; returns the cards' keys per line. */
+  function playAll(s: ReviewSession, book: RepertoireBook): string[][] {
+    const lines: string[][] = [];
     let prevTo: string | undefined;
-    let cards = 0;
     for (let c = s.next(); c; c = s.next()) {
-      cards++;
-      if (!c.fresh) expect(c.parent?.from_key).toBe(prevTo); // continues the line
+      if (c.fresh) lines.push([]);
+      else expect(c.parent?.from_key).toBe(prevTo); // continues the line
+      lines.at(-1)!.push(c.key);
       const main = book.userMoves(c.key)[0]!;
       expect(s.answer(main.uci).correct).toBe(true);
       s.accept(main.uci);
       prevTo = main.to_key;
-      expect(cards).toBeLessThan(100);
+      expect(lines.length).toBeLessThan(20);
     }
-    expect(s.linesDone).toBe(6);
-    expect(s.stats.wrong).toBe(0);
+    return lines;
+  }
+
+  it('plays each line once, then stops', () => {
+    const book = whiteBook(); // two lines: 1.e4 e5 2.Nf3 Nc6 3.Bb5 and 1.e4 c5 2.Nf3
+    for (let seed = 1; seed <= 10; seed++) {
+      const s = new ReviewSession(book, 'lines', undefined, { rng: seeded(seed) });
+      expect(s.total).toBe(2);
+      const lines = playAll(s, book);
+      expect(lines).toHaveLength(2);
+      expect(new Set(lines.map((l) => l[1]))).toEqual(new Set([keyAfter(['e2e4', 'e7e5']), keyAfter(['e2e4', 'c7c5'])]));
+      expect(s.linesDone).toBe(2);
+      expect(s.stats).toEqual({ cards: 5, correct: 5, wrong: 0 });
+    }
+  });
+
+  it('counts a line reached by transposition once', () => {
+    const book = new RepertoireBook({ id: 3, name: 'b', color: 'black', created_at: 0, move_count: 0 }, []);
+    book.addLocal(line(['g1f3', 'd7d5', 'd2d4', 'g8f6'])); // 1.Nf3 d5 2.d4 Nf6
+    book.addLocal(line(['d2d4', 'd7d5', 'g1f3', 'g8f6'])); // 1.d4 d5 2.Nf3 Nf6: same position
+    const s = new ReviewSession(book, 'lines', undefined, { rng: seeded(11) });
+    expect(s.total).toBe(1);
+    expect(playAll(s, book)).toHaveLength(1);
+  });
+
+  it('still ends when you play an alternative instead of the main move', () => {
+    const book = whiteBook();
+    const s = new ReviewSession(book, 'lines', undefined, { rng: seeded(12) });
+    s.next();
+    expect(s.answer('d2d4')).toMatchObject({ correct: true, alternative: true });
+    s.accept('d2d4'); // 1.d4 has no prepared reply: no new line covered
+    expect(s.linesDone).toBe(0);
+    expect(playAll(s, book)).toHaveLength(2);
+    expect(s.linesDone).toBe(2);
   });
 
   it('replays a missed position after the line, without continuing it', () => {
     const book = whiteBook();
-    const s = new ReviewSession(book, 'lines', keyAfter(['e2e4', 'c7c5']), { lines: 1, rng: seeded(7) });
+    const s = new ReviewSession(book, 'lines', keyAfter(['e2e4', 'c7c5']), { rng: seeded(7) });
     const c = s.next()!;
     expect(c).toMatchObject({ key: keyAfter(['e2e4', 'c7c5']), fresh: true, inLine: true });
     expect(s.answer('b1c3').correct).toBe(false);
@@ -174,7 +205,7 @@ describe('weighted opponent', () => {
       return replies.map((r) => (r.uci === 'c7c5' ? 1 : 0));
     };
     for (let seed = 1; seed <= 5; seed++) {
-      const s = new ReviewSession(book, 'lines', undefined, { lines: 1, rng: seeded(seed), weigh });
+      const s = new ReviewSession(book, 'lines', undefined, { rng: seeded(seed), weigh });
       const first = s.next()!; // 1.e4 (White to move at the root)
       s.answer('e2e4');
       s.accept('e2e4');
