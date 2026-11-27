@@ -439,3 +439,46 @@ func TestJobValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePolicy(t *testing.T) {
+	tests := []struct {
+		text string
+		want MoveProb
+		ok   bool
+	}{
+		{"e2e4  (322 ) N:       0 (+ 0) (P: 21.53%) (WL:  -.-----) (D: -.---) (Q: -0.01451)", MoveProb{"e2e4", 21.53}, true},
+		{"e7e8q (1792) N:      12 (+ 1) (P:  3.1%) (WL: 0.1)", MoveProb{"e7e8q", 3.1}, true},
+		{"node  ( 20) N:       1 (+ 0) (P: 100.0%)", MoveProb{}, false},
+		{"NNUE evaluation enabled", MoveProb{}, false},
+		{"e2e4  (322 ) N: 0 (P: 120%)", MoveProb{}, false},
+	}
+	for _, tt := range tests {
+		got, ok := ParsePolicy(tt.text)
+		if ok != tt.ok || got != tt.want {
+			t.Errorf("ParsePolicy(%q) = %+v, %v", tt.text, got, ok)
+		}
+	}
+}
+
+func TestLivePolicy(t *testing.T) {
+	st := openStore(t)
+	d := engine.Def{ID: "maia", Path: fakeEngine, Enabled: true, ArrowColor: "#000000", LimitType: engine.LimitNodes,
+		LimitValue: 1000, MultiPV: 1, ExtraOptions: map[string]string{"VerboseMoveStats": "true"}}
+	d.Normalize()
+	e := engine.New(d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(e.Close)
+	c := newCollector()
+	live := NewLive([]*engine.Engine{e}, st, slog.Default(), c.send)
+	defer live.Close()
+
+	for req := int64(1); req <= 2; req++ { // the second time, the cache can't skip the engine
+		if err := live.Analyze(req, startFEN, nil); err != nil {
+			t.Fatal(err)
+		}
+		p := c.waitFor(t, func(m any) bool { p, ok := m.(PolicyMsg); return ok && p.ReqID == req }).(PolicyMsg)
+		if len(p.Moves) != 4 || p.Moves[0] != (MoveProb{"e2e4", 45.5}) || p.Engine != "maia" {
+			t.Errorf("req %d: policy = %+v", req, p)
+		}
+		c.waitFor(t, func(m any) bool { b, ok := m.(BestMoveMsg); return ok && b.ReqID == req })
+	}
+}

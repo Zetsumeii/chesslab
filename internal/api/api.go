@@ -72,6 +72,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/engines/{id}", s.updateEngine)
 	mux.HandleFunc("POST /api/engines/{id}/reset", s.resetEngine)
 	mux.HandleFunc("GET /api/engines/{id}/options", s.engineOptions)
+	mux.HandleFunc("POST /api/engines/{id}/policy", s.enginePolicy)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings/{key}", s.putSetting)
 	mux.HandleFunc("GET /api/games", s.listGames)

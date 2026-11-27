@@ -51,8 +51,14 @@ Early development. Working today:
   move is taken back and the expected move is shown with an arrow; you play it to continue, and
   the position comes back later in the session. Engines and arrows are hidden while reviewing.
   Each position keeps statistics (reviews, misses, last review), shown in the explorer.
-
-Coming next: spaced repetition, Maia.
+- **Spaced repetition**: every review answer schedules the position's next review with
+  [FSRS-6](https://github.com/open-spaced-repetition/py-fsrs) (default parameters, 90% target
+  retention; right = Good, wrong = Again). "Due" reviews the positions scheduled for today, most
+  overdue first, then up to 20 new ones. The explorer shows when a position is next due.
+- **Maia** (lc0 with Maia weights, human-like play): with lc0's `VerboseMoveStats` option on, the
+  engine panel shows each move's probability ("Move odds": for Maia, how likely a human of that
+  rating is to play it). In line reviews, the opponent can pick among your prepared replies
+  weighted by those odds ("opponent: like Maia 1500"), so you practice what you'll actually face.
 
 ## Usage
 
@@ -139,6 +145,20 @@ lc0 is a neural network engine, the open source counterpart of AlphaZero.
 For lc0, limit the search by `nodes` or `movetime` rather than `depth`: lc0's depth doesn't mean
 the same thing as Stockfish's.
 
+### Maia
+
+[Maia](https://github.com/CSSLab/maia-chess) networks make lc0 predict human moves at a given
+rating (1100 to 1900).
+
+1. Install lc0 (see above) and download a Maia network (e.g. `maia-1500.pb.gz`) from the
+   maia-chess repository.
+2. Declare it as an engine in `config.toml` (see the Maia block in `config.example.toml`): `path`
+   to lc0, `WeightsFile` to the Maia network, `limit_type = "nodes"` with `limit_value = 1` (Maia
+   is meant to run without search), and `VerboseMoveStats = "true"` to get move probabilities.
+3. lc0 applies a policy temperature to these probabilities (option `PolicyTemperature` in lc0's
+   flag documentation; check the engine's settings dialog for the name in your version). A value
+   of 1 gives the network's raw probabilities.
+
 ## Development
 
 ```sh
@@ -165,6 +185,7 @@ internal/engine/    engine definitions and registry, process lifecycle (auto-res
 internal/analysis/  live analysis, analysis cache, full-game analysis jobs, info throttling
 internal/importer/  Lichess and Chess.com game fetching
 internal/repertoire/ repertoire rules: user moves, validation, branch deletion, reviews
+internal/srs/       FSRS-6 spaced repetition scheduler
 internal/store/     SQLite, embedded migrations, queries
 testdata/fakeengine fake UCI engine used by the tests
 web/                TypeScript + Vite frontend (chessground board, chessops rules)

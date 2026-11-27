@@ -144,7 +144,8 @@ func (l *Live) run(ctx context.Context, reqID int64, fen string, blackToMove boo
 			m.ReqID = reqID
 			l.send(m)
 		}
-		if satisfies(entry, e.Limit()) {
+		// Engines reporting move probabilities run anyway: those aren't cached.
+		if satisfies(entry, e.Limit()) && !reportsPolicy(e) {
 			l.send(BestMoveMsg{Type: "bestmove", ReqID: reqID, Engine: id, Move: bestMoveOf(lines), Cached: true})
 			return
 		}
@@ -156,7 +157,12 @@ func (l *Live) run(ctx context.Context, reqID int64, fen string, blackToMove boo
 		}
 	})
 	latest := make(map[int]uci.Info) // onInfo runs in this goroutine
+	probs := policy{}
 	bm, err := e.Analyze(ctx, fen, func(info uci.Info) {
+		if info.Text != "" {
+			probs.add(info.Text)
+			return
+		}
 		if info.HasScore {
 			latest[info.MultiPV] = info
 			th.add(info)
@@ -172,6 +178,9 @@ func (l *Live) run(ctx context.Context, reqID int64, fen string, blackToMove boo
 	case err != nil:
 		l.send(NewError(reqID, id, err.Error()))
 	default:
+		if len(probs) > 0 {
+			l.send(PolicyMsg{Type: "policy", ReqID: reqID, Engine: id, Moves: probs.sorted()})
+		}
 		l.send(BestMoveMsg{Type: "bestmove", ReqID: reqID, Engine: id, Move: bm.Move, Ponder: bm.Ponder})
 	}
 }

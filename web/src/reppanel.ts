@@ -1,5 +1,6 @@
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { api } from './api';
+import type { ReviewStat } from './protocol';
 import type { ReviewMode } from './review';
 import { formDialog } from './dialogs';
 import { positionKey } from './game';
@@ -25,15 +26,10 @@ export interface RepPanelCallbacks {
   currentLine(): RepMoveIn[];
   /** Persist the last opened repertoire. */
   remember(id: number): void;
-  /** Start a review (from the current position if fromHere). */
-  onReview(mode: ReviewMode, fromHere: boolean): void;
-}
-
-interface ReviewStat {
-  position_key: string;
-  attempts: number;
-  failures: number;
-  last_reviewed_at?: number;
+  /** Start a review (from the current position if fromHere; opponent = engine id for weighted lines). */
+  onReview(mode: ReviewMode, fromHere: boolean, opponent?: string): void;
+  /** Engines that can play the opponent in line reviews. */
+  engines(): { id: string; name: string }[];
 }
 
 /** "today", "yesterday", "3 days ago". */
@@ -64,6 +60,8 @@ export class RepertoirePanel {
   private readonly list = h('ol', 'rep-moves');
   private readonly message = h('p', 'rep-msg');
   private readonly fromHere = h('input');
+  private readonly dueBtn = h('button');
+  private readonly opponent = h('select');
   private stats = new Map<string, ReviewStat>();
   private repertoires: Repertoire[] = [];
   private book: RepertoireBook | undefined;
@@ -96,13 +94,22 @@ export class RepertoirePanel {
     const here = h('label', 'check', ' from this position');
     here.prepend(this.fromHere);
     here.title = 'Only review the part of the repertoire after the current position';
+    this.dueBtn.title = 'Positions scheduled for today by spaced repetition (FSRS), then new ones';
+    this.dueBtn.addEventListener('click', () => this.cb.onReview('due', this.fromHere.checked));
+    this.opponent.title = 'In line reviews, how the opponent picks among your prepared replies';
+    this.opponent.addEventListener('focus', () => this.renderOpponents());
     const review = h('div', 'rep-actions rep-review');
     review.append(
       h('span', 'muted', 'Review:'),
+      this.dueBtn,
       btn('Positions', 'Every position where you have a move, in random order', () => this.cb.onReview('positions', this.fromHere.checked)),
-      btn('Lines', 'Random lines: the opponent picks among your prepared replies', () => this.cb.onReview('lines', this.fromHere.checked)),
+      btn('Lines', 'Random lines: the opponent picks among your prepared replies', () =>
+        this.cb.onReview('lines', this.fromHere.checked, this.opponent.value || undefined),
+      ),
+      this.opponent,
       here,
     );
+    this.renderOpponents();
     this.el.append(top, actions, review, this.info, this.list, this.message);
     this.select.addEventListener('change', () => void this.open(Number(this.select.value)));
   }
@@ -162,6 +169,27 @@ export class RepertoirePanel {
     this.info.textContent = 'No repertoire yet: create one with "New".';
     this.list.replaceChildren();
     this.cb.onShapes([]);
+  }
+
+  /** Opponent choices for line reviews: uniform, or weighted by an engine's move odds. */
+  renderOpponents(): void {
+    const current = this.opponent.value;
+    const uniform = h('option', '', 'opponent: random');
+    uniform.value = '';
+    this.opponent.replaceChildren(
+      uniform,
+      ...this.cb.engines().map((e) => {
+        const o = h('option', '', `opponent: like ${e.name}`);
+        o.value = e.id;
+        return o;
+      }),
+    );
+    this.opponent.value = [...this.opponent.options].some((o) => o.value === current) ? current : '';
+  }
+
+  /** FSRS schedule per position, for due reviews. */
+  get schedule(): ReadonlyMap<string, { due_at?: number }> {
+    return this.stats;
   }
 
   private async open(id: number): Promise<void> {
@@ -231,6 +259,22 @@ export class RepertoirePanel {
           : `Opponent's move: ${moves.length} ${moves.length === 1 ? 'reply' : 'replies'} prepared.`;
     this.list.replaceChildren(...moves.map((m) => this.renderMove(m)));
     this.cb.onShapes(repertoireShapes(moves));
+    this.renderDue();
+  }
+
+  private renderDue(): void {
+    const book = this.book;
+    if (!book) return;
+    const now = Date.now() / 1000;
+    let due = 0;
+    let fresh = 0;
+    for (const key of book.userPositions()) {
+      if (!isTurnOf(key, book.rep.color)) continue;
+      const at = this.stats.get(key)?.due_at;
+      if (at === undefined) fresh++;
+      else if (at <= now) due++;
+    }
+    this.dueBtn.textContent = `Due (${due}${fresh ? ` + ${fresh} new` : ''})`;
   }
 
   private statText(): string {
@@ -238,7 +282,12 @@ export class RepertoirePanel {
     if (!st) return ' Never reviewed.';
     const misses = st.failures ? `, ${st.failures} missed` : '';
     const last = st.last_reviewed_at ? `, last ${ago(st.last_reviewed_at)}` : '';
-    return ` Reviewed ${st.attempts}×${misses}${last}.`;
+    let next = '';
+    if (st.due_at !== undefined) {
+      const days = Math.ceil((st.due_at - Date.now() / 1000) / 86400);
+      next = days <= 0 ? ' Due now.' : ` Next review in ${days} ${days === 1 ? 'day' : 'days'}.`;
+    }
+    return ` Reviewed ${st.attempts}×${misses}${last}.${next}`;
   }
 
   private renderMove(m: RepMove): HTMLLIElement {

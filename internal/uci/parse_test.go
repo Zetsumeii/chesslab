@@ -57,7 +57,7 @@ func TestParseInfo(t *testing.T) {
 			want: Info{MultiPV: 1, Nodes: 12},
 			ok:   true,
 		},
-		{name: "info string", line: "info string NNUE evaluation enabled", ok: false},
+		{name: "info string", line: "info string NNUE evaluation enabled", want: Info{MultiPV: 1, Text: "NNUE evaluation enabled"}, ok: true},
 		{name: "not info", line: "bestmove e2e4", ok: false},
 		{name: "empty", line: "", ok: false},
 	}

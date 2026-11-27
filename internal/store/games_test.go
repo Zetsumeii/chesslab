@@ -230,11 +230,30 @@ func TestReviewStats(t *testing.T) {
 		t.Errorf("opponent position: err = %v", err)
 	}
 	stats, err := s.ReviewStats(ctx, id)
-	if err != nil || len(stats) != 1 || *stats[0].LastReviewedAt != now.Add(3*time.Minute).Unix() || stats[0].DueAt != nil {
+	if err != nil || len(stats) != 1 || *stats[0].LastReviewedAt != now.Add(3*time.Minute).Unix() {
 		t.Fatalf("stats = %+v, %v", stats, err)
 	}
+	// Scheduled by FSRS: due at least a day after the last review.
+	st := stats[0]
+	if st.DueAt == nil || st.Stability == nil || st.Difficulty == nil || st.IntervalDays == nil ||
+		*st.DueAt < *st.LastReviewedAt+86400 || *st.DueAt != *st.LastReviewedAt+int64(*st.IntervalDays)*86400 {
+		t.Errorf("scheduling = due %v, interval %v, S %v, D %v", st.DueAt, st.IntervalDays, st.Stability, st.Difficulty)
+	}
+	// Reviews days apart: a success pushes the due date further than a failure.
+	later := now.Add(10 * 24 * time.Hour)
+	good, err := s.RecordReview(ctx, id, "S", true, "e2e4", later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := s.RecordReview(ctx, id, "S", false, "a2a3", later.Add(time.Duration(*good.IntervalDays)*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *bad.IntervalDays >= *good.IntervalDays || *bad.Stability >= *good.Stability {
+		t.Errorf("after a miss: interval %v, S %v; before: %v, %v", *bad.IntervalDays, *bad.Stability, *good.IntervalDays, *good.Stability)
+	}
 	var logged int
-	if err := s.db.QueryRow(`SELECT count(*) FROM review_log WHERE repertoire_id = ?`, id).Scan(&logged); err != nil || logged != 4 {
+	if err := s.db.QueryRow(`SELECT count(*) FROM review_log WHERE repertoire_id = ?`, id).Scan(&logged); err != nil || logged != 6 {
 		t.Errorf("log rows = %d, %v", logged, err)
 	}
 	// Deleting the repertoire deletes its stats and log.

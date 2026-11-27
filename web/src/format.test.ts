@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeShapes } from './arrows';
-import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent, winPercent } from './format';
+import { describeUci, formatNps, formatPolicy, formatScore, formatWdl, pvToSan, scoreToWinPercent, winPercent } from './format';
 import type { InfoMsg } from './protocol';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -102,5 +102,24 @@ describe('computeShapes', () => {
     expect(computeShapes([eng('sf', '#000000', [undefined, '(none)'])])).toEqual([]);
     const shapes = computeShapes([eng('a', 'red"/><script>', ['e2e4']), eng('b', '#123456', ['e2e4'])]);
     expect(shapes[0]?.customSvg?.html).not.toContain('script');
+  });
+});
+
+describe('policy', () => {
+  it('reads engine UCI, including king-takes-rook castling', () => {
+    const fen = 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1';
+    expect(describeUci(fen, 'e1h1')).toEqual({ uci: 'e1g1', san: 'O-O' });
+    expect(describeUci(fen, 'e1g1')).toEqual({ uci: 'e1g1', san: 'O-O' });
+    expect(describeUci(fen, 'e1e3')).toBeUndefined();
+  });
+
+  it('formats the most likely legal moves', () => {
+    const moves = [
+      { uci: 'e2e4', p: 45.5 },
+      { uci: 'e2e5', p: 30 }, // illegal: skipped
+      { uci: 'd2d4', p: 30 },
+      { uci: 'g1f3', p: 4.25 },
+    ];
+    expect(formatPolicy(START, moves, 3)).toBe('e4 46% · d4 30% · Nf3 4.3%');
   });
 });

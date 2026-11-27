@@ -235,6 +235,7 @@ button:hover {
 
 .engine-meta,
 .engine-wdl,
+.engine-policy,
 .engine-status {
   color: var(--muted);
   font-size: 12px;
@@ -249,6 +250,7 @@ button:hover {
 }
 
 .engine-wdl:empty,
+.engine-policy:empty,
 .engine-status:empty {
   display: none;
 }

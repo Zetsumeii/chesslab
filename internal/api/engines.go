@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/Zetsumeii/chesslab/internal/analysis"
 	"github.com/Zetsumeii/chesslab/internal/engine"
 	"github.com/Zetsumeii/chesslab/internal/store"
 )
@@ -202,4 +203,31 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any, limit int64, stri
 		return false
 	}
 	return true
+}
+
+// enginePolicy returns an engine's move probabilities for a position
+// (lc0 with VerboseMoveStats; with Maia weights, human move odds).
+func (s *Server) enginePolicy(w http.ResponseWriter, r *http.Request) {
+	e, err := s.registry.Get(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var in struct {
+		FEN string `json:"fen"`
+	}
+	if !decodeJSON(w, r, &in, maxBody) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	moves, err := analysis.Policy(ctx, e, in.FEN)
+	switch {
+	case errors.Is(err, analysis.ErrNoPolicy):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case err != nil:
+		writeError(w, http.StatusBadGateway, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"moves": moves})
+	}
 }

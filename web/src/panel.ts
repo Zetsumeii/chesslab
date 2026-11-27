@@ -1,13 +1,14 @@
 import type { Api } from '@lichess-org/chessground/api';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { computeShapes, engineBrushes } from './arrows';
-import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent } from './format';
-import type { EngineView, InfoMsg, LiveMsg } from './protocol';
+import { formatNps, formatPolicy, formatScore, formatWdl, pvToSan, scoreToWinPercent } from './format';
+import type { EngineView, InfoMsg, LiveMsg, MoveProb } from './protocol';
 
 interface EngineDom {
   score: HTMLElement;
   meta: HTMLElement;
   wdl: HTMLElement;
+  policy: HTMLElement;
   status: HTMLElement;
   lines: { score: HTMLElement; pv: HTMLElement; li: HTMLElement }[];
 }
@@ -15,6 +16,7 @@ interface EngineDom {
 interface EngineState {
   def: EngineView;
   lines: Map<number, InfoMsg>;
+  policy: MoveProb[];
   status: string;
   dirty: boolean;
   dom: EngineDom;
@@ -90,7 +92,7 @@ export class AnalysisPanel {
     this.list.replaceChildren();
     defs.forEach((def, i) => {
       for (const b of engineBrushes(def)) this.cg.state.drawable.brushes[b.key] = b;
-      this.engines.set(def.id, { def, lines: new Map(), status: '', dirty: true, dom: this.buildEngine(def, i) });
+      this.engines.set(def.id, { def, lines: new Map(), policy: [], status: '', dirty: true, dom: this.buildEngine(def, i) });
     });
     if (defs.length === 0) {
       this.list.append(h('p', 'muted', 'No engine declared. Add one to config.toml (see config.example.toml).'));
@@ -135,6 +137,8 @@ export class AnalysisPanel {
     gear.addEventListener('click', () => this.callbacks.onSettings(def.id));
     head.append(toggle, swatch, h('b', '', def.name), score, meta, gear);
     const wdl = h('div', 'engine-wdl');
+    const policy = h('div', 'engine-policy');
+    policy.title = "Move probabilities from the engine's network (with Maia weights: how likely a human of that level is to play each move)";
     const list = h('ol', 'engine-lines');
     const lines = def.enabled
       ? Array.from({ length: def.multipv }, () => {
@@ -147,9 +151,9 @@ export class AnalysisPanel {
         })
       : [];
     const status = h('div', 'engine-status');
-    box.append(head, wdl, list, status);
+    box.append(head, wdl, policy, list, status);
     this.list.append(box);
-    return { score, meta, wdl, status, lines };
+    return { score, meta, wdl, policy, status, lines };
   }
 
   /** New position: forget all lines. */
@@ -158,6 +162,7 @@ export class AnalysisPanel {
     this.message = message;
     for (const e of this.engines.values()) {
       e.lines.clear();
+      e.policy = [];
       e.status = '';
       e.dirty = true;
     }
@@ -176,6 +181,10 @@ export class AnalysisPanel {
         e.lines.set(msg.multipv, msg);
         break;
       }
+      case 'policy':
+        if (!e) return;
+        e.policy = msg.moves;
+        break;
       case 'bestmove':
         if (!e) return;
         e.status = msg.move === '(none)' ? 'no legal move' : msg.cached ? 'done (cached)' : 'done';
@@ -210,6 +219,8 @@ export class AnalysisPanel {
     dom.score.textContent = best ? formatScore(best.score) : '';
     dom.meta.textContent = best ? `d${best.depth}${best.seldepth ? `/${best.seldepth}` : ''} · ${formatNps(best.nps)}` : '';
     dom.wdl.textContent = best?.wdl ? formatWdl(best.wdl) : '';
+    const odds = e.policy.length ? formatPolicy(this.fen, e.policy) : '';
+    dom.policy.textContent = odds ? `Move odds: ${odds}` : '';
     dom.lines.forEach((line, i) => {
       const info = e.lines.get(i + 1);
       line.score.textContent = info ? formatScore(info.score) : '';

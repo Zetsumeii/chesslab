@@ -2,7 +2,8 @@ import { type NormalMove, parseUci } from 'chessops';
 import { Chess, normalizeMove } from 'chessops/chess';
 import { parseFen } from 'chessops/fen';
 import { makeSan } from 'chessops/san';
-import type { Score } from './protocol';
+import { standardUci } from './game';
+import type { MoveProb, Score } from './protocol';
 
 /** Lichess win probability (0-100) for White from a centipawn score. */
 export function winPercent(cp: number): number {
@@ -59,4 +60,32 @@ export function pvToSan(fen: string, pv: readonly string[], max = 8): string {
     chess.play(move);
   }
   return parts.join(' ');
+}
+
+/**
+ * Standard UCI and SAN of a move given in UCI by an engine (castling may
+ * be e1g1 or e1h1), or undefined if it isn't legal in fen.
+ */
+export function describeUci(fen: string, uci: string): { uci: string; san: string } | undefined {
+  const setup = parseFen(fen);
+  if (setup.isErr) return undefined;
+  const pos = Chess.fromSetup(setup.value);
+  if (pos.isErr) return undefined;
+  const raw = parseUci(uci);
+  if (!raw || !('from' in raw)) return undefined;
+  const move = normalizeMove(pos.value, raw) as NormalMove;
+  if (!pos.value.isLegal(move)) return undefined;
+  return { uci: standardUci(pos.value, move), san: makeSan(pos.value, move) };
+}
+
+/** "e4 46% · d4 30% · Nf3 20%": the first `max` legal moves. */
+export function formatPolicy(fen: string, moves: readonly MoveProb[], max = 5): string {
+  const parts: string[] = [];
+  for (const m of moves) {
+    const d = describeUci(fen, m.uci);
+    if (!d) continue;
+    parts.push(`${d.san} ${m.p >= 10 ? Math.round(m.p) : m.p.toFixed(1)}%`);
+    if (parts.length === max) break;
+  }
+  return parts.join(' · ');
 }

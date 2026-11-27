@@ -2,7 +2,7 @@ import type { SquareName } from 'chessops';
 import { describe, expect, it } from 'vitest';
 import { Game, positionKey } from './game';
 import { INITIAL_KEY, type RepMoveIn, RepertoireBook, lineMoves } from './repertoire';
-import { ReviewSession, shuffle } from './review';
+import { ReviewSession, shuffle, weightedPick } from './review';
 
 function line(ucis: string[]): RepMoveIn[] {
   const g = new Game();
@@ -132,5 +132,65 @@ describe('lines mode', () => {
     expect(new ReviewSession(empty, 'lines').total).toBe(0);
     expect(new ReviewSession(empty, 'lines').next()).toBeUndefined();
     expect(new ReviewSession(empty, 'positions').total).toBe(0);
+  });
+});
+
+describe('due mode (FSRS schedule)', () => {
+  const now = 1_800_000_000;
+  const kStart = INITIAL_KEY;
+  const kE5 = keyAfter(['e2e4', 'e7e5']);
+  const kC5 = keyAfter(['e2e4', 'c7c5']);
+  const kNc6 = keyAfter(['e2e4', 'e7e5', 'g1f3', 'b8c6']);
+
+  it('asks overdue positions first, skips future ones, then new ones', () => {
+    const schedule = new Map([
+      [kStart, { due_at: now - 100 }], // due
+      [kE5, { due_at: now - 5000 }], // most overdue
+      [kC5, { due_at: now + 86400 }], // not yet
+    ]); // kNc6 never reviewed
+    const s = new ReviewSession(whiteBook(), 'due', undefined, { schedule, now, rng: seeded(8) });
+    expect(s.total).toBe(3);
+    const keys: string[] = [];
+    for (let c = s.next(); c; c = s.next()) {
+      keys.push(c.key);
+      s.answer(mainAt(c.key));
+    }
+    expect(keys).toEqual([kE5, kStart, kNc6]);
+  });
+
+  it('limits new positions', () => {
+    expect(new ReviewSession(whiteBook(), 'due', undefined, { now, maxNew: 2 }).total).toBe(2);
+    expect(new ReviewSession(whiteBook(), 'due', undefined, { now, maxNew: 0 }).total).toBe(0);
+  });
+});
+
+describe('weighted opponent', () => {
+  it('follows the weights and says where it will choose', () => {
+    const book = whiteBook();
+    const asked: string[] = [];
+    // Always 1...c5 (weight on the reply leading to the c5 position).
+    const weigh = (from: string, replies: readonly { uci: string }[]) => {
+      asked.push(from);
+      return replies.map((r) => (r.uci === 'c7c5' ? 1 : 0));
+    };
+    for (let seed = 1; seed <= 5; seed++) {
+      const s = new ReviewSession(book, 'lines', undefined, { lines: 1, rng: seeded(seed), weigh });
+      const first = s.next()!; // 1.e4 (White to move at the root)
+      s.answer('e2e4');
+      s.accept('e2e4');
+      expect(s.upcoming()).toEqual([keyAfter(['e2e4'])]);
+      const second = s.next()!;
+      expect(first.key).toBe(INITIAL_KEY);
+      expect(second.parent?.uci).toBe('c7c5');
+    }
+    expect(asked.every((k) => k === keyAfter(['e2e4']))).toBe(true);
+  });
+
+  it('weightedPick falls back to uniform without positive weights', () => {
+    const rng = seeded(9);
+    const counts = { a: 0, b: 0 };
+    for (let i = 0; i < 2000; i++) counts[weightedPick(['a', 'b'] as const, [0, 0], rng)]++;
+    expect(counts.a).toBeGreaterThan(800);
+    for (let i = 0; i < 200; i++) expect(weightedPick(['a', 'b'], [0, 3], rng)).toBe('b');
   });
 });

@@ -141,6 +141,7 @@ async function loadEngines(): Promise<void> {
     thresholds = parseThresholds(s.thresholds);
     renderThresholds();
     panel.setEngines(engines, res.num_cpu, s.main_engine);
+    repPanel.renderOpponents();
     syncJobLimit();
   } catch (e) {
     ui.status.textContent = `Could not load engines: ${e instanceof Error ? e.message : String(e)}`;
@@ -567,6 +568,7 @@ const repPanel = new RepertoirePanel({
     api('PUT', '/api/settings/repertoire', { value: String(id) }).catch(() => {});
   },
   onReview: startReview,
+  engines: () => engines.filter((e) => e.enabled).map((e) => ({ id: e.id, name: e.name })),
 });
 ui.repContainer.append(repPanel.el);
 
@@ -598,7 +600,7 @@ const reviewPanel = new ReviewPanel({
 });
 ui.reviewContainer.append(reviewPanel.el);
 
-function startReview(rmode: ReviewMode, fromHere: boolean): void {
+function startReview(rmode: ReviewMode, fromHere: boolean, opponentId?: string): void {
   const book = repPanel.currentBook;
   if (!book || mode !== 'rep') return;
   cancelPromotion();
@@ -609,7 +611,11 @@ function startReview(rmode: ReviewMode, fromHere: boolean): void {
   ui.repContainer.hidden = true;
   ui.reviewContainer.hidden = false;
   setOrientation(book.rep.color);
-  reviewPanel.start(book, rmode, root);
+  const opponent = engines.find((e) => e.id === opponentId);
+  reviewPanel.start(book, rmode, root, {
+    schedule: repPanel.schedule,
+    ...(opponent ? { opponent: { id: opponent.id, name: opponent.name } } : {}),
+  });
 }
 
 function exitReview(): void {

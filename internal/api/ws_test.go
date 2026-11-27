@@ -351,3 +351,25 @@ func TestWSGameJob(t *testing.T) {
 		t.Errorf("done = %v", d)
 	}
 }
+
+func TestEnginePolicy(t *testing.T) {
+	srv := newTestServer(t)
+	body := fmt.Sprintf(`{"fen":%q}`, startFEN)
+	// lc0 (fake) doesn't report probabilities until VerboseMoveStats is on.
+	doJSON(t, http.MethodPost, srv.URL+"/api/engines/lc0/policy", body, http.StatusBadRequest, nil)
+	settings := `{"name":"Maia","enabled":true,"arrow_color":"#882020","limit_type":"nodes","limit_value":1,
+		"multipv":1,"threads":0,"hash_mb":0,"extra_options":{"VerboseMoveStats":"true"}}`
+	doJSON(t, http.MethodPut, srv.URL+"/api/engines/lc0", settings, http.StatusOK, nil)
+	var got struct {
+		Moves []struct {
+			UCI string  `json:"uci"`
+			P   float64 `json:"p"`
+		} `json:"moves"`
+	}
+	doJSON(t, http.MethodPost, srv.URL+"/api/engines/lc0/policy", body, http.StatusOK, &got)
+	if len(got.Moves) != 4 || got.Moves[0].UCI != "e2e4" || got.Moves[0].P != 45.5 || got.Moves[3].UCI != "e1h1" {
+		t.Errorf("policy = %+v", got.Moves)
+	}
+	doJSON(t, http.MethodPost, srv.URL+"/api/engines/lc0/policy", `{"fen":"junk"}`, http.StatusBadGateway, nil)
+	doJSON(t, http.MethodPost, srv.URL+"/api/engines/nope/policy", body, http.StatusNotFound, nil)
+}

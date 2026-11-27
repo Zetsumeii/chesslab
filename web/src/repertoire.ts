@@ -62,6 +62,11 @@ export class RepertoireBook {
     else this.byTo.set(m.to_key, [m]);
   }
 
+  /** Positions where the repertoire's side is to move and has a move. */
+  userPositions(): string[] {
+    return [...this.byFrom.entries()].filter(([, ms]) => ms.some((m) => m.is_user_move)).map(([k]) => k);
+  }
+
   /** Moves leading to a position. */
   incoming(key: string): RepMove[] {
     return this.byTo.get(key) ?? [];

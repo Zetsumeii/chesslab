@@ -56,3 +56,25 @@ Backend = "eigen"
 # Performance tuning, optional:
 # MinibatchSize = "256"
 # NNCacheSize = "2000000"
+
+# Maia: lc0 with Maia weights plays and predicts moves like humans of a
+# given rating (https://github.com/CSSLab/maia-chess). Download a network
+# (e.g. maia-1500.pb.gz) and point WeightsFile at it. Maia is meant to run
+# without search: nodes = 1. With VerboseMoveStats on, the engine panel
+# shows each move's probability ("Move odds"), and line reviews can make the
+# opponent pick replies the way humans of that level do.
+[[engines]]
+id = "maia"
+name = "Maia 1500"
+path = "lc0"
+enabled = false
+arrow_color = "#b0720f"
+limit_type = "nodes"
+limit_value = 1
+multipv = 1
+threads = 1
+
+[engines.extra_options]
+WeightsFile = "/path/to/maia-1500.pb.gz"
+VerboseMoveStats = "true"
+Backend = "eigen"

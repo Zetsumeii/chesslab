@@ -63,9 +63,32 @@ export interface JobDoneMsg {
   message?: string;
 }
 
-export type LiveMsg = InfoMsg | BestMoveMsg | ErrorMsg;
+/** A move and its probability in % (lc0 policy; for Maia, human move odds). */
+export interface MoveProb {
+  uci: string;
+  p: number;
+}
+
+export interface PolicyMsg {
+  type: 'policy';
+  req_id: number;
+  engine: string;
+  moves: MoveProb[];
+}
+
+export type LiveMsg = InfoMsg | BestMoveMsg | ErrorMsg | PolicyMsg;
 export type JobMsg = JobProgressMsg | JobDoneMsg;
 export type ServerMsg = LiveMsg | JobMsg;
+
+/** Review statistics and FSRS schedule of a repertoire position. */
+export interface ReviewStat {
+  position_key: string;
+  attempts: number;
+  failures: number;
+  last_reviewed_at?: number;
+  due_at?: number;
+  interval_days?: number;
+}
 
 /** Stored result of a full-game analysis. */
 export interface GameAnalysis {

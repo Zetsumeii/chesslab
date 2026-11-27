@@ -1,9 +1,28 @@
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
+import { api } from './api';
+import { describeUci } from './format';
 import { Game } from './game';
-import { type RepertoireBook, keyToFen } from './repertoire';
-import { type Card, type ReviewMode, ReviewSession } from './review';
+import type { MoveProb } from './protocol';
+import { type RepMove, type RepertoireBook, keyToFen } from './repertoire';
+import { type Card, type ReviewMode, ReviewSession, type Schedule } from './review';
+
+export interface ReviewOptions {
+  /** FSRS schedule per position (due mode). */
+  schedule?: ReadonlyMap<string, Schedule>;
+  /** Engine whose move odds weight the opponent's choices (lines mode). */
+  opponent?: { id: string; name: string };
+}
+
+/** Floor weight (%) for prepared replies the engine finds unlikely. */
+const MIN_REPLY_WEIGHT = 0.5;
+
+const MODE_TITLES: Record<ReviewMode, string> = {
+  positions: 'random positions',
+  lines: 'random lines',
+  due: 'due today',
+};
 
 export interface ReviewCallbacks {
   /** Show this game on the board (animated or not). */
@@ -50,6 +69,12 @@ export class ReviewPanel {
   private game = new Game();
   private state: State = 'idle';
   private timer = 0;
+  private options: ReviewOptions = {};
+  /** Move odds per position key (standard UCI → %), fetched from the opponent engine. */
+  private odds = new Map<string, Map<string, number>>();
+  private oddsError = '';
+  /** Increments on every start, to drop work from a previous session. */
+  private generation = 0;
 
   constructor(private readonly cb: ReviewCallbacks) {
     const stop = h('button', '', 'Stop review');
@@ -58,7 +83,7 @@ export class ReviewPanel {
     this.hintBtn.title = 'Show the repertoire move (counts as a miss)';
     this.hintBtn.addEventListener('click', () => this.reveal());
     this.againBtn.addEventListener('click', () => {
-      if (this.book && this.session) this.start(this.book, this.session.mode, this.root);
+      if (this.book && this.session) this.start(this.book, this.session.mode, this.root, this.options);
     });
     const buttons = h('div', 'review-buttons');
     buttons.append(this.hintBtn, this.againBtn, stop);
@@ -69,23 +94,62 @@ export class ReviewPanel {
     return this.state !== 'idle';
   }
 
-  start(book: RepertoireBook, mode: ReviewMode, root?: string): void {
+  start(book: RepertoireBook, mode: ReviewMode, root?: string, options: ReviewOptions = {}): void {
     clearTimeout(this.timer);
+    this.generation++;
     this.book = book;
     this.root = root;
-    this.session = new ReviewSession(book, mode, root);
-    this.title.textContent = `${book.rep.name}: ${mode === 'positions' ? 'random positions' : 'random lines'}${root ? ' (from a position)' : ''}`;
+    this.options = options;
+    this.odds = new Map();
+    this.oddsError = '';
+    const opponent = mode === 'lines' ? options.opponent : undefined;
+    const sessionOpts: ConstructorParameters<typeof ReviewSession>[3] = {};
+    if (options.schedule) sessionOpts.schedule = options.schedule;
+    if (opponent) sessionOpts.weigh = (from, replies) => this.weights(from, replies);
+    this.session = new ReviewSession(book, mode, root, sessionOpts);
+    this.title.textContent =
+      `${book.rep.name}: ${MODE_TITLES[mode]}${root ? ' (from a position)' : ''}` + (opponent ? `, opponent plays like ${opponent.name}` : '');
     this.againBtn.hidden = true;
     this.hintBtn.hidden = false;
     if (this.session.total === 0) {
-      this.finish('Nothing to review here: add some of your moves first.');
+      this.finish(mode === 'due' ? 'Nothing due: come back later, or review positions or lines.' : 'Nothing to review here: add some of your moves first.');
       return;
     }
-    this.nextCard();
+    void this.nextCard();
+  }
+
+  /** Weights for the opponent's replies from the fetched move odds. */
+  private weights(fromKey: string, replies: readonly RepMove[]): number[] | undefined {
+    const odds = this.odds.get(fromKey);
+    return odds ? replies.map((r) => Math.max(odds.get(r.uci) ?? 0, MIN_REPLY_WEIGHT)) : undefined;
+  }
+
+  /** Fetches the opponent engine's move odds where it will choose next. */
+  private async prefetch(): Promise<void> {
+    const opponent = this.options.opponent;
+    const s = this.session;
+    if (!opponent || !s || s.mode !== 'lines' || this.oddsError) return;
+    for (const key of s.upcoming()) {
+      if (this.odds.has(key)) continue;
+      const fen = keyToFen(key);
+      try {
+        const res = await api<{ moves: MoveProb[] }>('POST', `/api/engines/${encodeURIComponent(opponent.id)}/policy`, { fen });
+        const odds = new Map<string, number>();
+        for (const m of res.moves) {
+          const d = describeUci(fen, m.uci);
+          if (d) odds.set(d.uci, m.p);
+        }
+        this.odds.set(key, odds);
+      } catch (e) {
+        this.oddsError = `${opponent.name} unavailable (${e instanceof Error ? e.message : String(e)}): replies are picked uniformly.`;
+        return;
+      }
+    }
   }
 
   stop(): void {
     clearTimeout(this.timer);
+    this.generation++;
     this.state = 'idle';
     this.session = undefined;
     this.cb.setShapes([]);
@@ -98,15 +162,18 @@ export class ReviewPanel {
     const { cards, correct, wrong } = s.stats;
     // Positions mode: a position is done once answered right on its own
     // (a missed one comes back), so the right answers measure progress.
-    const done = s.mode === 'positions' ? correct : s.linesDone;
-    const unit = s.mode === 'positions' ? 'positions' : 'lines';
+    const done = s.mode === 'lines' ? s.linesDone : correct;
+    const unit = s.mode === 'lines' ? 'lines' : 'positions';
     this.progress.textContent = `${done}/${s.total} ${unit} · ✓ ${correct} · ✗ ${wrong}${cards ? ` · ${Math.round((100 * correct) / cards)}%` : ''}`;
     this.bar.max = s.total;
     this.bar.value = done;
   }
 
-  private nextCard(): void {
-    const card = this.session?.next();
+  private async nextCard(): Promise<void> {
+    const gen = this.generation;
+    await this.prefetch();
+    if (gen !== this.generation || !this.session) return; // restarted or stopped meanwhile
+    const card = this.session.next();
     this.cb.setShapes([]);
     if (!card) {
       const s = this.session!.stats;
@@ -124,6 +191,7 @@ export class ReviewPanel {
       this.cb.showGame(this.game, false);
     }
     this.message.textContent = card.parent ? `${card.parent.san}…` : 'Your move.';
+    if (this.oddsError) this.progress.textContent += ` · ${this.oddsError}`;
     if (!card.parent) {
       this.state = 'answer';
       return;
@@ -169,7 +237,7 @@ export class ReviewPanel {
     s.accept(ply.uci);
     this.state = 'waiting';
     this.renderProgress();
-    this.timer = window.setTimeout(() => this.nextCard(), NEXT_DELAY);
+    this.timer = window.setTimeout(() => void this.nextCard(), NEXT_DELAY);
   }
 
   /** Shows the answer; counts as a miss if not answered yet. */

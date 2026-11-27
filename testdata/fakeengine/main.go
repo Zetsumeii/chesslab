@@ -36,6 +36,7 @@ type engine struct {
 	fen     string
 	multiPV int
 	wdl     bool
+	verbose bool
 
 	searching bool
 	stop      chan struct{}
@@ -62,6 +63,7 @@ func main() {
 			e.send("option name Clear Hash type button")
 			e.send("option name Weights File type string default <empty>")
 			e.send("option name Backend type combo default eigen var eigen var cuda")
+			e.send("option name VerboseMoveStats type check default false")
 			e.send("uciok")
 		case "isready":
 			e.send("readyok")
@@ -142,6 +144,8 @@ func (e *engine) setOption(rest string) {
 		}
 	case "uci_showwdl":
 		e.wdl = value == "true"
+	case "verbosemovestats":
+		e.verbose = value == "true"
 	}
 }
 
@@ -165,15 +169,25 @@ func (e *engine) startSearch(args []string) {
 	e.searching = true
 	e.stop = make(chan struct{})
 	e.done = make(chan struct{})
-	go e.search(maxDepth, deadline, e.multiPV, e.wdl, e.stop, e.done)
+	go e.search(maxDepth, deadline, e.multiPV, e.wdl, e.verbose, e.stop, e.done)
 }
 
 // search emits info lines until a limit is hit or stop is closed. done is
 // closed before "bestmove" is printed, so a client reacting to bestmove
 // never races with the end of the search.
-func (e *engine) search(maxDepth int, deadline time.Time, multiPV int, wdl bool, stop, done chan struct{}) {
+func (e *engine) search(maxDepth int, deadline time.Time, multiPV int, wdl, verbose bool, stop, done chan struct{}) {
 	defer func() {
 		close(done)
+		if verbose {
+			// Like lc0's VerboseMoveStats, printed right before bestmove.
+			for _, m := range []struct {
+				uci string
+				p   string
+			}{{"g1f3", "20.00"}, {"d2d4", "30.00"}, {"e2e4", "45.50"}, {"e1h1", " 4.50"}} {
+				e.send(fmt.Sprintf("info string %-5s (322 ) N:       0 (+ 0) (P: %s%%) (WL:  -.-----) (D: -.---) (M:  -.-) (Q: -0.01451) (U: 0.42345) (S:  0.43800) (V:  -.----) ", m.uci, m.p))
+			}
+			e.send("info string node  ( 20) N:       1 (+ 0) (P: 100.0%) (WL:  -.-----) (D: -.---) (M:  -.-) (Q:  0.00000) (V:  0.0123) ")
+		}
 		e.send("bestmove e2e4 ponder e7e5")
 	}()
 	start := time.Now()

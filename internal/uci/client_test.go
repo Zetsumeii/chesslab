@@ -33,8 +33,8 @@ func TestHandshake(t *testing.T) {
 	if c.Name() != "FakeEngine" {
 		t.Errorf("Name() = %q", c.Name())
 	}
-	if len(c.Options()) != 7 {
-		t.Errorf("got %d options, want 7", len(c.Options()))
+	if len(c.Options()) != 8 {
+		t.Errorf("got %d options, want 8", len(c.Options()))
 	}
 	o, ok := c.Option("multipv") // case-insensitive
 	if !ok || o.Type != TypeSpin || o.Default != "1" || o.Max == nil || *o.Max != 500 {
@@ -51,7 +51,12 @@ func TestSearchDepth(t *testing.T) {
 		t.Fatal(err)
 	}
 	var infos []Info
+	var texts []string
 	bm, err := c.Search(context.Background(), startFEN, Limit{Kind: "depth", Value: 3}, func(i Info) {
+		if i.Text != "" {
+			texts = append(texts, i.Text)
+			return
+		}
 		infos = append(infos, i)
 	})
 	if err != nil {
@@ -59,6 +64,9 @@ func TestSearchDepth(t *testing.T) {
 	}
 	if bm != (BestMove{Move: "e2e4", Ponder: "e7e5"}) {
 		t.Errorf("bestmove = %+v", bm)
+	}
+	if len(texts) != 1 || texts[0] != "position set" {
+		t.Errorf("info strings = %q", texts)
 	}
 	if len(infos) != 6 { // 3 depths × 2 lines
 		t.Fatalf("got %d infos, want 6", len(infos))

@@ -51,15 +51,21 @@ type Info struct {
 	NPS      int64
 	TimeMS   int64
 	PV       []string
+	// Text is the free text of an "info string" line (other fields empty).
+	Text string
 }
 
-// ParseInfo parses a UCI "info" line. It returns false for lines that
-// aren't info lines or carry only an "info string". Unknown fields are
-// skipped.
+// ParseInfo parses a UCI "info" line. For "info string" lines only Text
+// is set. It returns false for lines that aren't info lines. Unknown fields
+// are skipped.
 func ParseInfo(line string) (Info, bool) {
 	f := strings.Fields(line)
-	if len(f) < 2 || f[0] != "info" || f[1] == "string" {
+	if len(f) < 2 || f[0] != "info" {
 		return Info{}, false
+	}
+	if f[1] == "string" {
+		_, text, _ := strings.Cut(line, "string")
+		return Info{MultiPV: 1, Text: strings.TrimSpace(text)}, true
 	}
 	info := Info{MultiPV: 1}
 	for i := 1; i < len(f); i++ {

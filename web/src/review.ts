@@ -1,6 +1,28 @@
 import { type RepMove, type RepertoireBook, isTurnOf } from './repertoire';
 
-export type ReviewMode = 'positions' | 'lines';
+export type ReviewMode = 'positions' | 'lines' | 'due';
+
+/** Scheduling info of a position (from the server's FSRS stats). */
+export interface Schedule {
+  due_at?: number; // unix seconds
+}
+
+export interface SessionOptions {
+  /** Lines mode: number of lines. */
+  lines?: number;
+  rng?: () => number;
+  /** Due mode: FSRS schedule per position key; missing = never reviewed. */
+  schedule?: ReadonlyMap<string, Schedule>;
+  /** Due mode: current time (unix seconds). */
+  now?: number;
+  /** Due mode: at most this many never-reviewed positions. */
+  maxNew?: number;
+  /**
+   * Weights for the opponent's choice among prepared replies (e.g. how
+   * often humans play them); undefined means uniform.
+   */
+  weigh?: (fromKey: string, replies: readonly RepMove[]) => number[] | undefined;
+}
 
 /**
  * One review question: find your move in position `key`. `parent` is the
@@ -41,6 +63,18 @@ export function shuffle<T>(items: T[], rng: () => number): T[] {
 
 const pick = <T>(items: readonly T[], rng: () => number): T => items[Math.floor(rng() * items.length)]!;
 
+/** Picks an item with probability proportional to its weight. */
+export function weightedPick<T>(items: readonly T[], weights: readonly number[], rng: () => number): T {
+  const total = weights.reduce((a, w) => a + Math.max(w, 0), 0);
+  if (!(total > 0)) return pick(items, rng);
+  let r = rng() * total;
+  for (let i = 0; i < items.length; i++) {
+    r -= Math.max(weights[i] ?? 0, 0);
+    if (r < 0) return items[i]!;
+  }
+  return items[items.length - 1]!;
+}
+
 /**
  * A review session over a repertoire, optionally restricted to the
  * subtree of `root`.
@@ -48,7 +82,9 @@ const pick = <T>(items: readonly T[], rng: () => number): T => items[Math.floor(
  * - positions: every position where you have a move, once, in random
  *   order;
  * - lines: random lines from the root: the opponent picks among its
- *   prepared replies, you play your move, until the line ends.
+ *   prepared replies, you play your move, until the line ends;
+ * - due: the positions FSRS scheduled for today (most overdue first), then
+ *   some never-reviewed ones.
  *
  * A missed position comes back later in the session.
  */
@@ -59,6 +95,7 @@ export class ReviewSession {
   linesDone = 0;
 
   private readonly rng: () => number;
+  private readonly weigh: SessionOptions['weigh'];
   private readonly roots: string[];
   private queue: Card[] = [];
   private retry: Card[] = [];
@@ -72,12 +109,16 @@ export class ReviewSession {
     private readonly book: RepertoireBook,
     readonly mode: ReviewMode,
     root?: string,
-    opts: { lines?: number; rng?: () => number } = {},
+    opts: SessionOptions = {},
   ) {
     this.rng = opts.rng ?? Math.random;
+    this.weigh = opts.weigh;
     this.roots = root !== undefined ? [root] : book.roots();
     if (mode === 'positions') {
       this.queue = shuffle(this.positionCards(), this.rng);
+      this.total = this.queue.length;
+    } else if (mode === 'due') {
+      this.queue = this.dueCards(opts.schedule ?? new Map(), opts.now ?? Date.now() / 1000, opts.maxNew ?? 20);
       this.total = this.queue.length;
     } else {
       // Only start lines where there is something to play.
@@ -109,11 +150,40 @@ export class ReviewSession {
     return cards;
   }
 
+  private dueCards(schedule: ReadonlyMap<string, Schedule>, now: number, maxNew: number): Card[] {
+    const due: [Card, number][] = [];
+    const fresh: Card[] = [];
+    for (const card of this.positionCards()) {
+      const at = schedule.get(card.key)?.due_at;
+      if (at === undefined) fresh.push(card);
+      else if (at <= now) due.push([card, at]);
+    }
+    // Most overdue first; ties (same review time) in random order.
+    shuffle(due, this.rng).sort((a, b) => a[1] - b[1]);
+    return [...due.map(([c]) => c), ...shuffle(fresh, this.rng).slice(0, maxNew)];
+  }
+
   /** Advances to the next card, or returns undefined when the session is over. */
   next(): Card | undefined {
     this.answered = false;
-    this.card = this.mode === 'positions' ? this.queue.shift() : this.nextInLine();
+    this.card = this.mode === 'lines' ? this.nextInLine() : this.queue.shift();
     return this.card;
+  }
+
+  /**
+   * Lines mode: positions where the next call to next() makes the
+   * opponent choose a move (to fetch weights for them first).
+   */
+  upcoming(): string[] {
+    if (this.mode !== 'lines') return [];
+    if (this.linePos !== undefined) return [this.linePos];
+    if (this.retry.length) return [];
+    return this.roots.filter((r) => !this.isUserTurn(r));
+  }
+
+  private chooseReply(fromKey: string, replies: readonly RepMove[]): RepMove {
+    const weights = this.weigh?.(fromKey, replies);
+    return weights ? weightedPick(replies, weights, this.rng) : pick(replies, this.rng);
   }
 
   /** Opponent moves from a root that lead to a position to play. */
@@ -127,7 +197,7 @@ export class ReviewSession {
       this.linePos = undefined;
       const replies = this.book.opponentMoves(pos);
       if (replies.length && this.plies < MAX_LINE_PLIES) {
-        const r = pick(replies, this.rng);
+        const r = this.chooseReply(pos, replies);
         this.plies++;
         if (this.isUserTurn(r.to_key)) return { key: r.to_key, parent: r, fresh: false, inLine: true };
       }
@@ -140,7 +210,7 @@ export class ReviewSession {
     this.plies = 0;
     const root = pick(this.roots, this.rng);
     if (this.isUserTurn(root)) return { key: root, fresh: true, inLine: true };
-    const r = pick(this.lineStarts(root), this.rng);
+    const r = this.chooseReply(root, this.lineStarts(root));
     this.plies = 1;
     return { key: r.to_key, parent: r, fresh: true, inLine: true };
   }
@@ -164,8 +234,8 @@ export class ReviewSession {
       else {
         this.stats.wrong++;
         const again: Card = { ...card, fresh: true, inLine: false };
-        if (this.mode === 'positions') this.queue.splice(Math.min(RETRY_GAP, this.queue.length), 0, again);
-        else this.retry.push(again);
+        if (this.mode === 'lines') this.retry.push(again);
+        else this.queue.splice(Math.min(RETRY_GAP, this.queue.length), 0, again);
       }
     }
     return { correct: played !== undefined, alternative: played !== undefined && played.uci !== expected.uci, expected, first };
