@@ -6,10 +6,14 @@ import './style.css';
 import { Chessground } from '@lichess-org/chessground';
 import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
-import { Game, PROMOTION_ROLES } from './game';
+import { GLYPHS, type Judgment, type Thresholds, judge, parseThresholds } from './annotate';
 import { api } from './api';
+import { Game, PROMOTION_ROLES } from './game';
+import { type GameSource, openGamesDialog } from './gamesdialog';
+import { EvalGraph } from './graph';
 import { AnalysisPanel } from './panel';
-import type { EnginesResponse, EngineView } from './protocol';
+import { metaOf, parseGames, toPgn } from './pgn';
+import type { EnginesResponse, EngineView, Eval, GameAnalysis, JobMsg, LimitType, SavedGame } from './protocol';
 import { openEngineSettings, setEnabled } from './settings';
 import { AnalysisSocket } from './socket';
 
@@ -26,15 +30,36 @@ const ui = {
   board: el<HTMLDivElement>('board'),
   promotion: el<HTMLDivElement>('promotion'),
   status: el<HTMLParagraphElement>('status'),
+  gameInfo: el<HTMLParagraphElement>('game-info'),
   moves: el<HTMLOListElement>('moves'),
   fen: el<HTMLInputElement>('fen'),
   server: el<HTMLParagraphElement>('server'),
   engines: el<HTMLElement>('engines'),
   evalbar: el<HTMLDivElement>('evalbar'),
   analysisOn: el<HTMLInputElement>('analysis-on'),
+  graph: el<HTMLDivElement>('graph'),
+  mainlineBtn: el<HTMLButtonElement>('btn-mainline'),
+  jobStart: el<HTMLButtonElement>('job-start'),
+  jobCancel: el<HTMLButtonElement>('job-cancel'),
+  jobLimitType: el<HTMLSelectElement>('job-limit-type'),
+  jobLimitValue: el<HTMLInputElement>('job-limit-value'),
+  jobProgress: el<HTMLProgressElement>('job-progress'),
+  jobStatus: el<HTMLSpanElement>('job-status'),
+  thresholds: {
+    inaccuracy: el<HTMLInputElement>('th-inaccuracy'),
+    mistake: el<HTMLInputElement>('th-mistake'),
+    blunder: el<HTMLInputElement>('th-blunder'),
+  },
 };
 
 let game = new Game();
+/** Id of the game in the database, once saved. */
+let gameId: number | undefined;
+/** Full-game analysis of the current game: one eval per mainline position. */
+let evals: (Eval | undefined)[] = [];
+let judgments: (Judgment | undefined)[] = [];
+let thresholds: Thresholds = parseThresholds(undefined);
+let settings: Record<string, string> = {};
 
 const cg = Chessground(ui.board, {
   movable: { free: false, showDests: true, events: { after: onBoardMove } },
@@ -44,14 +69,25 @@ const cg = Chessground(ui.board, {
   drawable: { enabled: true, visible: true },
 });
 
-// --- analysis ---------------------------------------------------------------
+const graph = new EvalGraph((position) => {
+  if (game.divergence !== -1) game.backToMainline();
+  game.goTo(position);
+  sync();
+});
+ui.graph.append(graph.el);
+
+// --- live analysis ------------------------------------------------------------
 
 let analyzeTimer = 0;
+/** Engine busy with a full-game analysis (left out of live analysis). */
+let jobEngine: string | undefined;
 
 const socket = new AnalysisSocket(
   (msg) => panel.handle(msg),
+  onJobMessage,
   (connected) => {
     ui.server.textContent = connected ? 'server: connected' : 'server: disconnected, retrying…';
+    if (!connected && jobEngine) endJob('connection lost');
   },
 );
 
@@ -60,8 +96,9 @@ function onPositionChanged(): void {
   clearTimeout(analyzeTimer);
   socket.invalidate(); // drop results for the previous position right away
   const fen = game.fen();
-  if (!ui.analysisOn.checked || !panel.hasEngines) {
-    panel.reset(fen);
+  const ids = engines.filter((e) => e.enabled && e.id !== jobEngine).map((e) => e.id);
+  if (!ui.analysisOn.checked || ids.length === 0) {
+    panel.reset(fen, jobEngine && ui.analysisOn.checked ? 'Engine busy with the game analysis' : '');
     socket.stop();
     return;
   }
@@ -71,7 +108,7 @@ function onPositionChanged(): void {
     return;
   }
   panel.reset(fen);
-  analyzeTimer = window.setTimeout(() => socket.analyze(fen), ANALYZE_DEBOUNCE_MS);
+  analyzeTimer = window.setTimeout(() => socket.analyze(fen, ids), ANALYZE_DEBOUNCE_MS);
 }
 
 let engines: EngineView[] = [];
@@ -79,12 +116,16 @@ let engines: EngineView[] = [];
 /** Loads engines and settings from the server and rebuilds the panel. */
 async function loadEngines(): Promise<void> {
   try {
-    const [res, settings] = await Promise.all([
+    const [res, s] = await Promise.all([
       api<EnginesResponse>('GET', '/api/engines'),
       api<Record<string, string>>('GET', '/api/settings'),
     ]);
     engines = res.engines;
-    panel.setEngines(engines, res.num_cpu, settings.main_engine);
+    settings = s;
+    thresholds = parseThresholds(s.thresholds);
+    renderThresholds();
+    panel.setEngines(engines, res.num_cpu, s.main_engine);
+    syncJobLimit();
   } catch (e) {
     ui.status.textContent = `Could not load engines: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -117,12 +158,196 @@ const panel = new AnalysisPanel(
       if (e) openEngineSettings(e, () => void loadEngines());
     },
     onMainChange(id) {
+      settings.main_engine = id;
       api('PUT', '/api/settings/main_engine', { value: id }).catch(() => {});
+      syncJobLimit();
     },
   },
 );
 
-// --- board and game ---------------------------------------------------------
+// --- full-game analysis -------------------------------------------------------
+
+/** Prefills the job limit from the main engine's settings. */
+function syncJobLimit(): void {
+  const e = panel.mainEngine ? engineById(panel.mainEngine) : undefined;
+  if (!e || jobEngine) return;
+  if (e.limit_type === 'infinite') {
+    ui.jobLimitType.value = 'depth';
+    ui.jobLimitValue.value = '18';
+  } else {
+    ui.jobLimitType.value = e.limit_type;
+    ui.jobLimitValue.value = String(e.limit_value);
+  }
+  ui.jobStart.title = `Analyze every position of the game with ${e.name}`;
+}
+
+/** Saves the current game (if not yet saved) and returns its id. */
+async function ensureSaved(source?: GameSource): Promise<number> {
+  if (gameId !== undefined) return gameId;
+  const pgn = source?.pgn || toPgn(game);
+  const body = { ...metaOf(game.headers), source: source?.source ?? 'pgn', source_id: source?.source_id ?? '', pgn };
+  if (source?.url) body.url = source.url;
+  const { id } = await api<{ id: number }>('POST', '/api/games', body);
+  gameId = id;
+  // The saved game is now fixed: new moves start a side line instead of
+  // changing a game whose PGN and analysis are stored.
+  game.fixed = true;
+  return id;
+}
+
+async function startJob(): Promise<void> {
+  const engine = panel.mainEngine;
+  if (!engine || game.mainline.length === 0 || jobEngine) return;
+  const value = Number(ui.jobLimitValue.value);
+  if (!(value > 0)) {
+    ui.jobStatus.textContent = 'Invalid limit.';
+    return;
+  }
+  let id: number;
+  try {
+    id = await ensureSaved();
+  } catch (e) {
+    ui.jobStatus.textContent = `Could not save the game: ${e instanceof Error ? e.message : String(e)}`;
+    return;
+  }
+  const fens = game.mainlineFens();
+  const ok = socket.analyzeGame({ engine, limit: { type: ui.jobLimitType.value as LimitType, value }, fens, game_id: id });
+  if (!ok) {
+    ui.jobStatus.textContent = 'Not connected to the server.';
+    return;
+  }
+  jobEngine = engine;
+  evals = new Array<Eval | undefined>(fens.length);
+  updateAnnotations();
+  ui.jobProgress.max = fens.length;
+  ui.jobProgress.value = 0;
+  ui.jobProgress.hidden = ui.jobCancel.hidden = false;
+  ui.jobStart.disabled = true;
+  ui.jobStatus.textContent = `${engineById(engine)?.name ?? engine}…`;
+  onPositionChanged(); // live analysis continues with the other engines
+}
+
+let graphFrame = 0;
+
+function onJobMessage(msg: JobMsg): void {
+  if (msg.type === 'job_progress') {
+    evals[msg.index] = msg;
+    ui.jobProgress.value = msg.index + 1;
+    if (!graphFrame) {
+      graphFrame = requestAnimationFrame(() => {
+        graphFrame = 0;
+        updateAnnotations();
+      });
+    }
+    return;
+  }
+  endJob(msg.status === 'done' ? '' : msg.status === 'cancelled' ? 'Cancelled.' : `Error: ${msg.message ?? 'unknown'}`);
+}
+
+function endJob(status: string): void {
+  jobEngine = undefined;
+  ui.jobProgress.hidden = ui.jobCancel.hidden = true;
+  ui.jobStart.disabled = false;
+  ui.jobStatus.textContent = status;
+  updateAnnotations();
+  onPositionChanged();
+}
+
+/** Recomputes judgments from evals and refreshes the graph and move list. */
+function updateAnnotations(): void {
+  const whiteFirst = game.startFen.split(' ')[1] === 'w';
+  const scores = evals.map((e) => e?.score);
+  judgments = judge(scores, whiteFirst, thresholds);
+  const has = evals.some((e) => e !== undefined);
+  ui.graph.hidden = !has;
+  if (has) {
+    graph.update(scores, judgments, game.mainline.length + 1);
+    graph.setCursor(game.divergence === -1 ? game.ply : game.divergence);
+  }
+  renderMoves(true);
+}
+
+function renderThresholds(): void {
+  for (const k of ['inaccuracy', 'mistake', 'blunder'] as const) ui.thresholds[k].value = String(thresholds[k]);
+}
+
+function onThresholdsChanged(): void {
+  const t = parseThresholds(
+    JSON.stringify({
+      inaccuracy: Number(ui.thresholds.inaccuracy.value),
+      mistake: Number(ui.thresholds.mistake.value),
+      blunder: Number(ui.thresholds.blunder.value),
+    }),
+  );
+  thresholds = t;
+  api('PUT', '/api/settings/thresholds', { value: JSON.stringify(t) }).catch(() => {});
+  updateAnnotations();
+}
+
+// --- loading games ------------------------------------------------------------
+
+function setGame(g: Game, id?: number, analysis?: GameAnalysis): void {
+  if (jobEngine) {
+    socket.cancelJob();
+    endJob('');
+  }
+  game = g;
+  gameId = id;
+  const positions = g.mainline.length + 1;
+  evals = analysis && analysis.evals.length === positions ? analysis.evals : [];
+  ui.jobStatus.textContent = evals.length ? `Analyzed with ${engineById(analysis!.engine)?.name ?? analysis!.engine} (${analysis!.limit.type} ${analysis!.limit.value})` : '';
+  renderGameInfo();
+  updateAnnotations();
+  sync();
+}
+
+async function openSaved(id: number): Promise<void> {
+  try {
+    const saved = await api<SavedGame>('GET', `/api/games/${id}`);
+    const [loaded] = parseGames(saved.pgn ?? '');
+    if (!loaded) throw new Error('no game in the saved PGN');
+    let analysis: GameAnalysis | undefined;
+    try {
+      analysis = saved.analysis ? (JSON.parse(saved.analysis) as GameAnalysis) : undefined;
+    } catch {
+      analysis = undefined;
+    }
+    setGame(loaded.game, id, analysis);
+    if (loaded.error) ui.status.textContent = loaded.error;
+  } catch (e) {
+    ui.status.textContent = `Could not open the game: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+function openGame(g: Game, source: GameSource): void {
+  setGame(g);
+  // Keep a copy, so it shows up in "Saved games".
+  ensureSaved(source).catch((e: unknown) => {
+    ui.status.textContent = `Could not save the game: ${e instanceof Error ? e.message : String(e)}`;
+  });
+}
+
+function renderGameInfo(): void {
+  if (game.headers.size === 0) {
+    ui.gameInfo.hidden = true;
+    return;
+  }
+  const m = metaOf(game.headers);
+  const p = (name: string, elo?: number) => `${name || '?'}${elo ? ` (${elo})` : ''}`;
+  ui.gameInfo.replaceChildren(`${p(m.white, m.white_elo)} – ${p(m.black, m.black_elo)} · ${m.result}${m.date ? ` · ${m.date}` : ''}`);
+  if (m.url) {
+    const a = document.createElement('a');
+    a.href = m.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = '↗';
+    a.title = 'Open on the website';
+    ui.gameInfo.append(' ', a);
+  }
+  ui.gameInfo.hidden = false;
+}
+
+// --- board and navigation -----------------------------------------------------
 
 function onBoardMove(orig: Key, dest: Key): void {
   const from = orig as SquareName;
@@ -138,7 +363,7 @@ function onBoardMove(orig: Key, dest: Key): void {
 /** Pushes the game state to the board and the side panel. */
 function sync(): void {
   const turn = game.turn();
-  const last = game.plies.at(-1);
+  const last = game.plies[game.ply - 1];
   const over = game.outcome() !== undefined;
   cg.set({
     fen: game.fen(),
@@ -147,11 +372,15 @@ function sync(): void {
     lastMove: last ? [last.from, last.to] : undefined,
     movable: { color: over ? undefined : turn, dests: over ? new Map() : game.dests() },
   });
-  renderSide();
+  renderStatus();
+  renderMoves(false);
+  if (!ui.graph.hidden) graph.setCursor(game.divergence === -1 ? game.ply : game.divergence);
+  if (document.activeElement !== ui.fen) ui.fen.value = game.fen();
+  ui.jobStart.disabled = jobEngine !== undefined || game.mainline.length === 0;
   onPositionChanged();
 }
 
-function renderSide(): void {
+function renderStatus(): void {
   const outcome = game.outcome();
   if (!outcome) {
     ui.status.textContent = `${game.turn()} to move${game.isCheck() ? ' (check)' : ''}`;
@@ -160,28 +389,54 @@ function renderSide(): void {
   } else {
     ui.status.textContent = outcome.kind === 'stalemate' ? 'Stalemate' : 'Draw';
   }
+}
 
-  // Group plies into numbered full moves, honoring the start position's
-  // move number and side to move.
-  const frag = document.createDocumentFragment();
-  let li: HTMLLIElement | undefined;
-  for (const [i, ply] of game.plies.entries()) {
-    const whiteMoved = ply.fen.split(' ')[1] === 'b';
-    if (whiteMoved || !li) {
-      li = document.createElement('li');
-      li.value = Number(ply.fen.split(' ')[5]) - (whiteMoved ? 0 : 1);
-      if (!whiteMoved) li.append('… ');
-      frag.append(li);
-    }
-    const span = document.createElement('span');
-    span.textContent = ply.san;
-    if (i === game.plies.length - 1) span.className = 'current';
-    li.append(span, ' ');
+let renderedLine: readonly unknown[] | undefined;
+let moveSpans: HTMLSpanElement[] = [];
+
+/**
+ * Renders the current line. The list is rebuilt only when the line or the
+ * annotations change; navigation just moves the highlight.
+ */
+function renderMoves(force: boolean): void {
+  const line = game.plies;
+  if (force || line !== renderedLine) {
+    renderedLine = line;
+    const div = game.divergence;
+    const [, turn, , , , full] = game.startFen.split(' ');
+    let n = Number(full) || 1;
+    let white = turn === 'w';
+    const frag = document.createDocumentFragment();
+    let li: HTMLLIElement | undefined;
+    moveSpans = line.map((ply, i) => {
+      if (white || !li) {
+        li = document.createElement('li');
+        li.value = n;
+        if (!white) li.append('… ');
+        frag.append(li);
+      }
+      const span = document.createElement('span');
+      span.className = 'move';
+      const j = div === -1 || i < div ? judgments[i] : undefined;
+      span.textContent = j ? `${ply.san}${GLYPHS[j]}` : ply.san;
+      if (j) span.classList.add(j);
+      if (div !== -1 && i >= div) span.classList.add('side');
+      const best = div === -1 || i < div ? evals[i]?.best : undefined;
+      if (j && best && best !== ply.uci) span.title = `Best: ${best}`;
+      span.addEventListener('click', () => {
+        game.goTo(i + 1);
+        sync();
+      });
+      li.append(span, ' ');
+      if (!white) n++;
+      white = !white;
+      return span;
+    });
+    ui.moves.replaceChildren(frag);
+    ui.mainlineBtn.hidden = div === -1;
   }
-  ui.moves.replaceChildren(frag);
-  ui.moves.lastElementChild?.scrollIntoView({ block: 'nearest' });
-
-  if (document.activeElement !== ui.fen) ui.fen.value = game.fen();
+  for (const [i, s] of moveSpans.entries()) s.classList.toggle('current', i === game.ply - 1);
+  moveSpans[game.ply - 1]?.scrollIntoView({ block: 'nearest' });
 }
 
 const PROMOTION_GLYPHS: Record<Role, string> = {
@@ -223,20 +478,28 @@ function cancelPromotion(): void {
   sync();
 }
 
-function undo(): void {
+function navigate(to: number): void {
   cancelPromotion();
-  if (game.undo()) sync();
+  if (to === game.ply) return;
+  game.goTo(to);
+  sync();
 }
 
-function reset(fen?: string): void {
+function takeBack(): void {
   cancelPromotion();
+  if (game.takeBack()) sync();
+}
+
+function newGame(fen?: string): void {
+  cancelPromotion();
+  let g: Game;
   try {
-    game = new Game(fen);
+    g = new Game(fen);
   } catch (e) {
     ui.status.textContent = e instanceof Error ? e.message : String(e);
     return;
   }
-  sync();
+  setGame(g);
 }
 
 function flip(): void {
@@ -244,30 +507,82 @@ function flip(): void {
   ui.evalbar.classList.toggle('flipped', cg.state.orientation === 'black');
 }
 
+function showGamesDialog(): void {
+  openGamesDialog({ onGame: openGame, onSaved: (id) => void openSaved(id) }, settings);
+}
+
 ui.promotion.addEventListener('click', cancelPromotion);
-el('btn-undo').addEventListener('click', undo);
+el('btn-open').addEventListener('click', showGamesDialog);
+el('btn-new').addEventListener('click', () => newGame());
 el('btn-flip').addEventListener('click', flip);
-el('btn-reset').addEventListener('click', () => reset());
+el('btn-takeback').addEventListener('click', takeBack);
+el('nav-first').addEventListener('click', () => navigate(0));
+el('nav-prev').addEventListener('click', () => navigate(game.ply - 1));
+el('nav-next').addEventListener('click', () => navigate(game.ply + 1));
+el('nav-last').addEventListener('click', () => navigate(game.plies.length));
+ui.mainlineBtn.addEventListener('click', () => {
+  game.backToMainline();
+  sync();
+});
+ui.jobStart.addEventListener('click', () => void startJob());
+ui.jobCancel.addEventListener('click', () => {
+  socket.cancelJob();
+  endJob('Cancelled.');
+});
+for (const input of Object.values(ui.thresholds)) input.addEventListener('change', onThresholdsChanged);
 ui.analysisOn.addEventListener('change', onPositionChanged);
 ui.fen.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
-    reset(ui.fen.value);
+    newGame(ui.fen.value);
     ui.fen.blur();
   }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === 'Escape') cancelPromotion();
-  else if (e.key === 'Backspace') undo();
-  else if (e.key === 'f') flip();
-  else if (e.key === 'a') {
-    ui.analysisOn.checked = !ui.analysisOn.checked;
-    onPositionChanged();
-  } else if (/^[1-9]$/.test(e.key)) {
-    const engine = engines[Number(e.key) - 1];
-    if (engine) toggleEngine(engine.id, !engine.enabled);
+  const t = e.target;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+  let handled = true;
+  switch (e.key) {
+    case 'ArrowLeft':
+      navigate(game.ply - 1);
+      break;
+    case 'ArrowRight':
+      navigate(game.ply + 1);
+      break;
+    case 'ArrowUp':
+    case 'Home':
+      navigate(0);
+      break;
+    case 'ArrowDown':
+    case 'End':
+      navigate(game.plies.length);
+      break;
+    case 'Backspace':
+      takeBack();
+      break;
+    case 'Escape':
+      cancelPromotion();
+      break;
+    case 'f':
+      flip();
+      break;
+    case 'o':
+      showGamesDialog();
+      break;
+    case 'a':
+      ui.analysisOn.checked = !ui.analysisOn.checked;
+      onPositionChanged();
+      break;
+    default:
+      if (/^[1-9]$/.test(e.key)) {
+        const engine = engines[Number(e.key) - 1];
+        if (engine) toggleEngine(engine.id, !engine.enabled);
+      } else {
+        handled = false;
+      }
   }
+  if (handled) e.preventDefault();
 });
 
 sync();

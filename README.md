@@ -13,18 +13,27 @@ accounts and no cloud. Engines run natively on your computer.
 
 Early development. Working today:
 
-- A playable board with legal moves, undo, flip and FEN input.
-- Live analysis of the current position with several UCI engines in parallel (e.g. Stockfish and
-  lc0): each engine's best move is a thick arrow in its color (lines 2-3 as thinner arrows); when
-  engines agree, one arrow is drawn with colored dots for the engines that chose it. The panel shows
-  score, WDL, depth, speed and the lines in SAN, and an eval bar follows the engine of your choice.
-- An ON/OFF switch on each engine (or keys 1-9). A disabled engine's process is stopped.
-- Engine settings in the UI (⚙ next to each engine): on/off, arrow color, search limit, lines
-  (MultiPV), threads, hash, and every option the engine itself announces (e.g. lc0's `Backend`).
-  Changes apply immediately, without restarting the engine. A warning shows when the enabled
-  engines use more threads than you have CPU cores.
+- **Games**: paste a PGN (or open a `.pgn` file), or fetch a player's recent games from
+  **Lichess** or **Chess.com** by username. Opened games are saved and listed under "Saved
+  games". Navigate with the arrow keys; playing another move inside a game starts a side line
+  ("Back to game" returns to it).
+- **Live analysis** with several UCI engines in parallel (e.g. Stockfish and lc0): each engine's
+  best move is a thick arrow in its color (lines 2-3 as thinner arrows); when engines agree, one
+  arrow is drawn with colored dots for the engines that chose it. The panel shows score, WDL,
+  depth, speed and the lines in SAN; an eval bar follows the engine of your choice.
+- **Analysis cache**: results are stored per position, engine and settings. Going back to a
+  position shows the best known result instantly, and the engine only runs again if a deeper
+  search is configured.
+- **Full-game analysis**: "Analyze game" evaluates every position with the eval bar engine at a
+  fixed limit (cancellable, with progress), draws an eval graph (click it to jump to a position)
+  and marks inaccuracies (?!), mistakes (?) and blunders (??) by the drop in winning chances
+  (Lichess formula; thresholds are configurable). The result is saved with the game.
+- **Engine settings** in the UI (⚙ next to each engine) and an ON/OFF switch per engine (or keys
+  1-9): arrow color, search limit, lines (MultiPV), threads, hash, and every option the engine
+  announces (e.g. lc0's `Backend`). Changes apply immediately, without restarting the engine. A
+  warning shows when the enabled engines use more threads than you have CPU cores.
 
-Coming next: PGN import and full-game analysis, then repertoires.
+Coming next: opening repertoires (building, then review).
 
 ## Usage
 
@@ -32,12 +41,18 @@ Play moves by dragging pieces. Analysis restarts on every new position.
 
 | Key | Action |
 | --- | --- |
-| Backspace | undo the last move |
+| ← / → | previous / next move |
+| Home / ↑, End / ↓ | start / end of the game |
+| Backspace | take back (inside a loaded game: step back) |
+| o | open a game |
 | f | flip the board |
 | a | toggle engine analysis |
 | 1-9 | turn engine 1-9 on or off (in panel order) |
 
 Scores are always from White's point of view.
+
+Fetching games sends only the username you type to lichess.org or api.chess.com. Only standard
+chess games are listed.
 
 ## Requirements
 
@@ -126,7 +141,8 @@ cmd/chesslab/       entry point, config loading, server startup
 internal/api/       HTTP and WebSocket handlers
 internal/uci/       generic UCI client (one engine process per client)
 internal/engine/    engine definitions and registry, process lifecycle (auto-restart, live settings)
-internal/analysis/  live analysis sessions, info throttling, score normalization
+internal/analysis/  live analysis, analysis cache, full-game analysis jobs, info throttling
+internal/importer/  Lichess and Chess.com game fetching
 internal/store/     SQLite, embedded migrations, queries
 testdata/fakeengine fake UCI engine used by the tests
 web/                TypeScript + Vite frontend (chessground board, chessops rules)

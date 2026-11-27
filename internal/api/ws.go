@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/Zetsumeii/chesslab/internal/analysis"
+	"github.com/Zetsumeii/chesslab/internal/uci"
 )
 
 // clientMsg is any message from the frontend.
@@ -18,10 +20,19 @@ type clientMsg struct {
 	ReqID   int64    `json:"req_id"`
 	FEN     string   `json:"fen"`
 	Engines []string `json:"engines"`
+
+	// analyze_game
+	Engine string   `json:"engine"`
+	FENs   []string `json:"fens"`
+	GameID int64    `json:"game_id"`
+	Limit  struct {
+		Type  string `json:"type"`
+		Value int    `json:"value"`
+	} `json:"limit"`
 }
 
 const (
-	wsReadLimit    = 64 << 10
+	wsReadLimit    = 1 << 20 // a full game's positions
 	wsWriteTimeout = 5 * time.Second
 	wsQueueSize    = 256
 )
@@ -46,7 +57,11 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 		}
 	}
-	live := analysis.NewLive(s.registry.Engines(), send)
+	live := analysis.NewLive(s.registry.Engines(), s.db, s.log, send)
+	var (
+		jobCancel context.CancelFunc // only touched by the read loop
+		jobs      sync.WaitGroup
+	)
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
@@ -66,8 +81,9 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer func() {
-		cancel() // unblocks senders before waiting for them
+		cancel() // unblocks senders and cancels the job before waiting
 		live.Close()
+		jobs.Wait()
 		<-writerDone
 	}()
 
@@ -86,6 +102,29 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 			}
 		case "stop":
 			live.Stop()
+		case "analyze_game":
+			req := analysis.JobRequest{
+				ReqID: msg.ReqID, Engine: msg.Engine, FENs: msg.FENs, GameID: msg.GameID,
+				Limit: uci.Limit{Kind: msg.Limit.Type, Value: msg.Limit.Value},
+			}
+			eng, err := s.jobs.Validate(req)
+			if err != nil {
+				send(analysis.JobDoneMsg{Type: "job_done", ReqID: msg.ReqID, Status: "error", Message: err.Error()})
+				continue
+			}
+			if jobCancel != nil {
+				jobCancel() // one job per connection
+			}
+			jctx, jcancel := context.WithCancel(ctx)
+			jobCancel = jcancel
+			jobs.Go(func() {
+				defer jcancel()
+				s.jobs.Run(jctx, eng, req, send)
+			})
+		case "cancel_job":
+			if jobCancel != nil {
+				jobCancel()
+			}
 		default:
 			send(analysis.NewError(msg.ReqID, "", "unknown message type "+msg.Type))
 		}

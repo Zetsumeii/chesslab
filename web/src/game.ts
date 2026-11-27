@@ -1,4 +1,5 @@
-// Game state: a starting position plus the moves played from it.
+// Game state: a starting position, the game's moves (mainline), and the
+// line currently shown on the board with a cursor into it.
 // All chess rules come from chessops.
 
 import {
@@ -31,7 +32,7 @@ export type Outcome = { kind: 'checkmate'; winner: Color } | { kind: 'stalemate'
 
 export const PROMOTION_ROLES: readonly Role[] = ['queen', 'rook', 'bishop', 'knight'];
 
-function positionFromFen(fen: string): Chess {
+export function positionFromFen(fen: string): Chess {
   const setup = parseFen(fen.trim()).unwrap(
     (s) => s,
     (e) => {
@@ -46,10 +47,29 @@ function positionFromFen(fen: string): Chess {
   );
 }
 
+/** Plays a (normalized, legal) move on pos and describes it. */
+function makePly(pos: Chess, move: NormalMove): Ply {
+  const side = castlingSide(pos, move);
+  const uci = side ? makeSquare(move.from) + makeSquare(kingCastlesTo(pos.turn, side)) : makeUci(move);
+  const san = makeSan(pos, move);
+  pos.play(move);
+  return { uci, san, fen: makeFen(pos.toSetup()), from: makeSquare(move.from), to: uci.slice(2, 4) as SquareName };
+}
+
 export class Game {
-  private startFen: string;
+  readonly startFen: string;
+  /** PGN headers of a loaded game (empty for a game played on the board). */
+  headers = new Map<string, string>();
+  /**
+   * A loaded game's moves are fixed: playing another move starts a side
+   * line instead of rewriting the game.
+   */
+  fixed = false;
+
+  private main: Ply[] = [];
+  private line: Ply[] = [];
+  private cursor = 0;
   private pos: Chess;
-  private history: Ply[] = [];
 
   /** Throws if fen is invalid or describes an illegal position. */
   constructor(fen: string = INITIAL_FEN) {
@@ -57,12 +77,36 @@ export class Game {
     this.startFen = makeFen(this.pos.toSetup());
   }
 
+  /** The game's moves. */
+  get mainline(): readonly Ply[] {
+    return this.main;
+  }
+
+  /** The line shown on the board (the mainline, or a side line). */
   get plies(): readonly Ply[] {
-    return this.history;
+    return this.line;
+  }
+
+  /** Number of plies played from the start in the current line. */
+  get ply(): number {
+    return this.cursor;
+  }
+
+  /** Index of the first ply where the current line leaves the game, or -1. */
+  get divergence(): number {
+    for (let i = 0; i < this.line.length; i++) {
+      if (this.main[i]?.uci !== this.line[i]!.uci) return i;
+    }
+    return -1;
+  }
+
+  /** Positions of the game (start + after each move), for full-game analysis. */
+  mainlineFens(): string[] {
+    return [this.startFen, ...this.main.map((p) => p.fen)];
   }
 
   fen(): string {
-    return makeFen(this.pos.toSetup());
+    return this.cursor === 0 ? this.startFen : this.line[this.cursor - 1]!.fen;
   }
 
   turn(): Color {
@@ -85,29 +129,70 @@ export class Game {
     return piece?.role === 'pawn' && (rank === '8' || rank === '1');
   }
 
-  /** Plays a move if legal and returns it, otherwise returns undefined. */
+  /**
+   * Plays a move from the current position if legal and returns it. If it
+   * is the next move of the current line, the cursor just advances.
+   */
   play(from: SquareName, to: SquareName, promotion?: Role): Ply | undefined {
     const raw: NormalMove = { from: parseSquare(from), to: parseSquare(to) };
     if (promotion) raw.promotion = promotion;
     // chessops encodes castling as king-takes-rook; accept king-two-squares too.
     const move = normalizeMove(this.pos, raw) as NormalMove;
     if (!this.pos.isLegal(move)) return undefined;
+    const ply = makePly(this.pos.clone(), move);
 
-    const side = castlingSide(this.pos, move);
-    const uci = side ? makeSquare(move.from) + makeSquare(kingCastlesTo(this.pos.turn, side)) : makeUci(move);
-    const san = makeSan(this.pos, move);
-    this.pos.play(move);
-    const ply: Ply = { uci, san, fen: this.fen(), from, to };
-    this.history.push(ply);
+    if (this.line[this.cursor]?.uci === ply.uci) {
+      this.goTo(this.cursor + 1);
+      return this.line[this.cursor - 1];
+    }
+    const onMain = this.divergence === -1 || this.divergence >= this.cursor;
+    this.line = [...this.line.slice(0, this.cursor), ply];
+    if (!this.fixed && onMain) {
+      // A game played on the board: the new move replaces the rest.
+      this.main = this.line.slice();
+    }
+    this.goTo(this.cursor + 1);
     return ply;
   }
 
-  /** Takes back the last move. Returns false if there is none. */
-  undo(): boolean {
-    if (this.history.length === 0) return false;
-    this.history.pop();
-    this.pos = positionFromFen(this.history.at(-1)?.fen ?? this.startFen);
+  /** Appends a move to the end of the mainline (when loading a game). */
+  appendMain(move: NormalMove): Ply | undefined {
+    const pos = positionFromFen(this.main.at(-1)?.fen ?? this.startFen);
+    const m = normalizeMove(pos, move) as NormalMove;
+    if (!pos.isLegal(m)) return undefined;
+    const ply = makePly(pos, m);
+    this.main.push(ply);
+    this.line = this.main.slice();
+    return ply;
+  }
+
+  /** Moves the cursor to ply n of the current line (clamped). */
+  goTo(n: number): void {
+    const next = Math.max(0, Math.min(n, this.line.length));
+    if (next === this.cursor) return;
+    this.cursor = next;
+    this.pos = positionFromFen(this.fen());
+  }
+
+  /** Takes back the last move: removes it unless it belongs to a loaded game. */
+  takeBack(): boolean {
+    if (this.cursor === 0) return false;
+    const i = this.cursor - 1;
+    const inGame = this.fixed && (this.divergence === -1 || this.divergence > i);
+    if (!inGame) {
+      this.line = this.line.slice(0, i);
+      if (!this.fixed) this.main = this.line.slice();
+    }
+    this.goTo(i);
     return true;
+  }
+
+  /** Leaves a side line, back to where it left the game. */
+  backToMainline(): void {
+    const d = this.divergence;
+    if (d === -1) return;
+    this.line = this.main.slice();
+    this.goTo(Math.min(this.cursor, d));
   }
 
   outcome(): Outcome | undefined {

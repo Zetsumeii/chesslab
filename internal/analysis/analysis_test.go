@@ -1,14 +1,17 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Zetsumeii/chesslab/internal/engine"
+	"github.com/Zetsumeii/chesslab/internal/store"
 	"github.com/Zetsumeii/chesslab/internal/uci"
 	"github.com/Zetsumeii/chesslab/internal/uci/ucitest"
 )
@@ -176,7 +179,7 @@ func TestLiveAnalyze(t *testing.T) {
 	a := newEngine(t, "a", engine.LimitDepth, 3)
 	b := newEngine(t, "b", engine.LimitDepth, 3)
 	c := newCollector()
-	live := NewLive([]*engine.Engine{a, b}, c.send)
+	live := NewLive([]*engine.Engine{a, b}, nil, slog.Default(), c.send)
 	defer live.Close()
 
 	blackFEN := "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
@@ -198,7 +201,7 @@ func TestLiveAnalyze(t *testing.T) {
 func TestLiveNewPositionCancelsOld(t *testing.T) {
 	e := newEngine(t, "inf", engine.LimitInfinite, 0)
 	c := newCollector()
-	live := NewLive([]*engine.Engine{e}, c.send)
+	live := NewLive([]*engine.Engine{e}, nil, slog.Default(), c.send)
 	defer live.Close()
 
 	if err := live.Analyze(1, startFEN, nil); err != nil {
@@ -226,7 +229,7 @@ func TestLiveNewPositionCancelsOld(t *testing.T) {
 func TestLiveReportsEngineErrors(t *testing.T) {
 	e := newEngine(t, "x", engine.LimitDepth, 2)
 	c := newCollector()
-	live := NewLive([]*engine.Engine{e}, c.send)
+	live := NewLive([]*engine.Engine{e}, nil, slog.Default(), c.send)
 	defer live.Close()
 
 	if err := live.Analyze(3, ucitest.CrashFEN, nil); err != nil {
@@ -242,7 +245,7 @@ func TestLiveReportsEngineErrors(t *testing.T) {
 }
 
 func TestLiveRejectsBadRequests(t *testing.T) {
-	live := NewLive([]*engine.Engine{newEngine(t, "a", engine.LimitDepth, 1)}, func(any) {})
+	live := NewLive([]*engine.Engine{newEngine(t, "a", engine.LimitDepth, 1)}, nil, slog.Default(), func(any) {})
 	defer live.Close()
 	if err := live.Analyze(1, "nonsense", nil); err == nil {
 		t.Error("accepted an invalid FEN")
@@ -255,7 +258,7 @@ func TestLiveRejectsBadRequests(t *testing.T) {
 func TestLiveSettingsChangeIsSilent(t *testing.T) {
 	e := newEngine(t, "inf", engine.LimitInfinite, 0)
 	c := newCollector()
-	live := NewLive([]*engine.Engine{e}, c.send)
+	live := NewLive([]*engine.Engine{e}, nil, slog.Default(), c.send)
 	defer live.Close()
 
 	if err := live.Analyze(1, startFEN, nil); err != nil {
@@ -275,5 +278,164 @@ func TestLiveSettingsChangeIsSilent(t *testing.T) {
 		if em, ok := m.(ErrorMsg); ok {
 			t.Errorf("unexpected error message: %+v", em)
 		}
+	}
+}
+
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestPositionKey(t *testing.T) {
+	if got := PositionKey(startFEN); got != "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -" {
+		t.Errorf("PositionKey = %q", got)
+	}
+	if PositionKey("8/8/8/8/8/8/8/K6k w - - 12 40") != PositionKey("8/8/8/8/8/8/8/K6k w - - 0 1") {
+		t.Error("move counters must not change the key")
+	}
+}
+
+func TestLiveUsesCache(t *testing.T) {
+	st := openStore(t)
+	e := newEngine(t, "sf", engine.LimitDepth, 3)
+	c := newCollector()
+	live := NewLive([]*engine.Engine{e}, st, slog.Default(), c.send)
+	defer live.Close()
+
+	if err := live.Analyze(1, startFEN, nil); err != nil {
+		t.Fatal(err)
+	}
+	first := c.waitFor(t, func(m any) bool { bm, ok := m.(BestMoveMsg); return ok && bm.ReqID == 1 }).(BestMoveMsg)
+	if first.Cached {
+		t.Fatal("first analysis can't be cached")
+	}
+	// Same position with other move counters: served from the cache,
+	// the engine isn't run.
+	if err := live.Analyze(2, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 9", nil); err != nil {
+		t.Fatal(err)
+	}
+	bm := c.waitFor(t, func(m any) bool { bm, ok := m.(BestMoveMsg); return ok && bm.ReqID == 2 }).(BestMoveMsg)
+	if !bm.Cached || bm.Move != "e2e4" {
+		t.Errorf("bestmove = %+v, want cached e2e4", bm)
+	}
+	info := c.waitFor(t, func(m any) bool { i, ok := m.(InfoMsg); return ok && i.ReqID == 2 }).(InfoMsg)
+	if !info.Cached || info.Depth != 3 || info.Engine != "sf" {
+		t.Errorf("info = %+v, want cached depth 3", info)
+	}
+
+	// A deeper limit than cached: cached lines first, then a real search.
+	d := e.Def()
+	d.LimitValue = 6
+	e.SetDef(d)
+	if err := live.Analyze(3, startFEN, nil); err != nil {
+		t.Fatal(err)
+	}
+	bm = c.waitFor(t, func(m any) bool { bm, ok := m.(BestMoveMsg); return ok && bm.ReqID == 3 }).(BestMoveMsg)
+	if bm.Cached {
+		t.Error("deeper request was answered from the cache")
+	}
+	entry, err := st.CachedAnalysis(context.Background(), PositionKey(startFEN), "sf", e.SettingsHash())
+	if err != nil || entry.Depth != 6 {
+		t.Errorf("cache after deeper search: depth %d, %v; want 6", entry.Depth, err)
+	}
+}
+
+func TestJob(t *testing.T) {
+	st := openStore(t)
+	e := newEngine(t, "sf", engine.LimitInfinite, 0) // jobs use their own limit
+	jobs := NewJobs([]*engine.Engine{e}, st, st, slog.Default())
+	gameID, err := st.SaveGame(context.Background(), store.Game{Source: "pgn", SourceID: "x", PGN: "1. e4 *"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := JobRequest{
+		ReqID: 9, Engine: "sf", Limit: uci.Limit{Kind: "depth", Value: 2}, GameID: gameID,
+		FENs: []string{startFEN, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"},
+	}
+	eng, err := jobs.Validate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() []any {
+		c := newCollector()
+		jobs.Run(context.Background(), eng, req, c.send)
+		return c.msgs
+	}
+
+	msgs := run()
+	if len(msgs) != 3 {
+		t.Fatalf("got %d messages, want 2 progress + done: %+v", len(msgs), msgs)
+	}
+	p1 := msgs[1].(JobProgressMsg)
+	if p1.Index != 1 || p1.Total != 2 || p1.Score == nil || p1.Score.CP == nil || *p1.Score.CP >= 0 || p1.Best != "e2e4" || p1.Cached {
+		t.Errorf("progress = %+v (Black to move: score must be negated)", p1)
+	}
+	if d := msgs[2].(JobDoneMsg); d.Status != "done" || d.ReqID != 9 {
+		t.Errorf("done = %+v", d)
+	}
+	g, err := st.Game(context.Background(), gameID)
+	if err != nil || g.Analysis == nil {
+		t.Fatalf("game analysis not saved: %+v, %v", g, err)
+	}
+	var saved GameAnalysis
+	if err := json.Unmarshal([]byte(*g.Analysis), &saved); err != nil || len(saved.Evals) != 2 || saved.Limit.Value != 2 {
+		t.Errorf("saved analysis = %+v, %v", saved, err)
+	}
+
+	// Second run: everything comes from the cache.
+	for _, m := range run()[:2] {
+		if p := m.(JobProgressMsg); !p.Cached {
+			t.Errorf("progress %d not cached", p.Index)
+		}
+	}
+}
+
+func TestJobCancel(t *testing.T) {
+	e := newEngine(t, "sf", engine.LimitDepth, 1)
+	jobs := NewJobs([]*engine.Engine{e}, nil, nil, slog.Default())
+	req := JobRequest{ReqID: 1, Engine: "sf", Limit: uci.Limit{Kind: "depth", Value: 100000}, FENs: []string{startFEN}}
+	eng, err := jobs.Validate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	c := newCollector()
+	jobs.Run(ctx, eng, req, c.send)
+	if d, ok := c.msgs[len(c.msgs)-1].(JobDoneMsg); !ok || d.Status != "cancelled" {
+		t.Errorf("last message = %+v, want cancelled", c.msgs[len(c.msgs)-1])
+	}
+}
+
+func TestJobValidate(t *testing.T) {
+	jobs := NewJobs([]*engine.Engine{newEngine(t, "sf", engine.LimitDepth, 1)}, nil, nil, slog.Default())
+	ok := JobRequest{Engine: "sf", Limit: uci.Limit{Kind: "depth", Value: 10}, FENs: []string{startFEN}}
+	tests := []struct {
+		name   string
+		mutate func(*JobRequest)
+	}{
+		{"unknown engine", func(r *JobRequest) { r.Engine = "x" }},
+		{"infinite", func(r *JobRequest) { r.Limit = uci.Limit{Kind: "infinite"} }},
+		{"zero limit", func(r *JobRequest) { r.Limit.Value = 0 }},
+		{"no positions", func(r *JobRequest) { r.FENs = nil }},
+		{"bad fen", func(r *JobRequest) { r.FENs = []string{startFEN, "junk"} }},
+	}
+	if _, err := jobs.Validate(ok); err != nil {
+		t.Fatalf("valid request rejected: %v", err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := ok
+			r.FENs = append([]string(nil), ok.FENs...)
+			tt.mutate(&r)
+			if _, err := jobs.Validate(r); err == nil {
+				t.Error("accepted")
+			}
+		})
 	}
 }

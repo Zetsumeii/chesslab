@@ -462,3 +462,248 @@ dialog.settings .error {
   border-color: var(--accent);
   font-weight: 600;
 }
+
+/* Board column: board + eval graph */
+.board-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.graph-wrap {
+  width: min(92vmin, 720px);
+  height: 90px;
+  background: #3a3935;
+  border-radius: 3px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.graph-wrap[hidden] {
+  display: none;
+}
+
+.graph {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.graph-area {
+  fill: #f0f0ec;
+}
+
+.graph-line {
+  fill: none;
+  stroke: #9a9a94;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-mid {
+  stroke: #888;
+  stroke-dasharray: 2 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-cursor {
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-mark.inaccuracy {
+  fill: #56b4e9;
+}
+
+.graph-mark.mistake {
+  fill: #e69f00;
+}
+
+.graph-mark.blunder {
+  fill: #d04040;
+}
+
+.game-info {
+  margin: 0;
+  font-size: 13px;
+}
+
+.game-info a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.game-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nav button {
+  padding: 2px 10px;
+}
+
+.moves .move {
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.moves .move:hover {
+  background: var(--border);
+}
+
+.moves .move.current {
+  background: var(--accent);
+  color: #fff;
+}
+
+.moves .move.side {
+  font-style: italic;
+  color: var(--muted);
+}
+
+.moves .move.side.current {
+  color: #fff;
+}
+
+.moves .move.inaccuracy {
+  color: #3a8fc4;
+}
+
+.moves .move.mistake {
+  color: #c98500;
+}
+
+.moves .move.blunder {
+  color: #d04040;
+  font-weight: 700;
+}
+
+.moves .move.current.inaccuracy,
+.moves .move.current.mistake,
+.moves .move.current.blunder {
+  color: #fff;
+}
+
+.job {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.job select,
+.job input,
+.thresholds input {
+  font: inherit;
+  padding: 2px 4px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.job input {
+  width: 80px;
+}
+
+.job progress {
+  flex: 1;
+  min-width: 80px;
+}
+
+.job progress[hidden],
+.job button[hidden] {
+  display: none;
+}
+
+.thresholds {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.thresholds summary {
+  cursor: pointer;
+}
+
+.thresholds label {
+  margin-right: 8px;
+}
+
+.thresholds input {
+  width: 56px;
+}
+
+/* Open game dialog */
+dialog.games {
+  width: min(680px, calc(100vw - 32px));
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.tabs button.active {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 200px;
+}
+
+.tab-body textarea {
+  font: 12px ui-monospace, monospace;
+  padding: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  resize: vertical;
+}
+
+.tab-body form.row input {
+  flex: 1;
+}
+
+.game-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+.game-row {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.game-row:hover,
+.game-row:focus {
+  background: var(--bg);
+  outline: none;
+}
+
+.game-row button.icon {
+  margin-left: auto;
+}

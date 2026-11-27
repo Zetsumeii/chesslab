@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ type InfoMsg struct {
 	NPS      int64    `json:"nps"`
 	TimeMS   int64    `json:"time"`
 	PV       []string `json:"pv"`
+	Cached   bool     `json:"cached,omitempty"`
 }
 
 // BestMoveMsg ends an engine's search on a position.
@@ -48,6 +50,7 @@ type BestMoveMsg struct {
 	Engine string `json:"engine"`
 	Move   string `json:"move"`
 	Ponder string `json:"ponder,omitempty"`
+	Cached bool   `json:"cached,omitempty"`
 }
 
 // ErrorMsg reports a failure, for one engine or the whole request.
@@ -67,6 +70,8 @@ func NewError(reqID int64, engineID, msg string) ErrorMsg {
 // previous one and starts the requested engines on the new position.
 type Live struct {
 	engines  []*engine.Engine
+	cache    Cache
+	log      *slog.Logger
 	send     func(msg any)
 	interval time.Duration
 
@@ -75,10 +80,10 @@ type Live struct {
 	wg     sync.WaitGroup
 }
 
-// NewLive returns a session using engines. send is called concurrently
-// from several goroutines and must be safe for that.
-func NewLive(engines []*engine.Engine, send func(msg any)) *Live {
-	return &Live{engines: engines, send: send, interval: DefaultInterval}
+// NewLive returns a session using engines. cache may be nil. send is
+// called concurrently from several goroutines and must be safe for that.
+func NewLive(engines []*engine.Engine, cache Cache, log *slog.Logger, send func(msg any)) *Live {
+	return &Live{engines: engines, cache: cache, log: log, send: send, interval: DefaultInterval}
 }
 
 // Analyze starts analyzing fen with the engines listed in ids (all enabled
@@ -131,16 +136,33 @@ func (l *Live) selectEngines(ids []string) ([]*engine.Engine, error) {
 
 func (l *Live) run(ctx context.Context, reqID int64, fen string, blackToMove bool, e *engine.Engine) {
 	id := e.Def().ID
+	cache := newCacheRef(l.cache, l.log, fen, e)
+	// Show the best known result right away; skip the engine if it's
+	// already as deep as the configured limit.
+	if lines, entry, ok := cache.load(ctx); ok {
+		for _, m := range lines {
+			m.ReqID = reqID
+			l.send(m)
+		}
+		if satisfies(entry, e.Limit()) {
+			l.send(BestMoveMsg{Type: "bestmove", ReqID: reqID, Engine: id, Move: bestMoveOf(lines), Cached: true})
+			return
+		}
+	}
+
 	th := newThrottle(l.interval, func(infos []uci.Info) {
 		for _, info := range infos {
 			l.send(infoMsg(reqID, id, info, blackToMove))
 		}
 	})
+	latest := make(map[int]uci.Info) // onInfo runs in this goroutine
 	bm, err := e.Analyze(ctx, fen, func(info uci.Info) {
 		if info.HasScore {
+			latest[info.MultiPV] = info
 			th.add(info)
 		}
 	})
+	cache.save(latest, blackToMove) // also after a stop: infinite searches end that way
 	// Cancelled: a newer position, a stop, or the engine's settings changed
 	// (the client re-requests). Either way, nobody wants this result.
 	stale := ctx.Err() != nil || errors.Is(err, context.Canceled)

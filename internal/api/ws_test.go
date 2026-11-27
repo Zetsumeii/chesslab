@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/Zetsumeii/chesslab/internal/engine"
+	"github.com/Zetsumeii/chesslab/internal/importer"
 	"github.com/Zetsumeii/chesslab/internal/store"
 	"github.com/Zetsumeii/chesslab/internal/uci/ucitest"
 )
@@ -44,7 +46,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(New(log, st, reg, nil))
+	srv := httptest.NewServer(New(Deps{Log: log, DB: st, Registry: reg, Importer: fakeImporter{}}))
 	t.Cleanup(func() {
 		srv.Close()
 		reg.Close()
@@ -240,5 +242,112 @@ func doJSON(t *testing.T, method, url, body string, wantStatus int, out any) {
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+type fakeImporter struct{}
+
+func (fakeImporter) Lichess(_ context.Context, user string, limit int) ([]importer.Summary, error) {
+	if user == "ghost" {
+		return nil, importer.ErrUserNotFound
+	}
+	return []importer.Summary{{Source: "lichess", ID: "g1", White: user, PGN: "1. e4 *"}}, nil
+}
+
+func (fakeImporter) ChessCom(context.Context, string, int) ([]importer.Summary, error) {
+	return nil, importer.ErrRateLimited
+}
+
+func TestImport(t *testing.T) {
+	srv := newTestServer(t)
+	var games []map[string]any
+	doJSON(t, http.MethodGet, srv.URL+"/api/import/lichess/alice?max=5", "", http.StatusOK, &games)
+	if len(games) != 1 || games[0]["white"] != "alice" {
+		t.Errorf("games = %v", games)
+	}
+	doJSON(t, http.MethodGet, srv.URL+"/api/import/lichess/ghost", "", http.StatusNotFound, nil)
+	doJSON(t, http.MethodGet, srv.URL+"/api/import/chesscom/alice", "", http.StatusTooManyRequests, nil)
+	doJSON(t, http.MethodGet, srv.URL+"/api/import/fics/alice", "", http.StatusNotFound, nil)
+	doJSON(t, http.MethodGet, srv.URL+"/api/import/lichess/alice?max=x", "", http.StatusBadRequest, nil)
+}
+
+func TestGamesCRUD(t *testing.T) {
+	srv := newTestServer(t)
+	var saved struct{ ID int64 }
+	body := `{"source":"pgn","pgn":"[White \"A\"]\n\n1. e4 *","white":"A","black":"B","white_elo":2100,"result":"*"}`
+	doJSON(t, http.MethodPost, srv.URL+"/api/games", body, http.StatusOK, &saved)
+	var again struct{ ID int64 }
+	doJSON(t, http.MethodPost, srv.URL+"/api/games", body, http.StatusOK, &again)
+	if saved.ID == 0 || again.ID != saved.ID {
+		t.Errorf("ids = %d, %d; the same PGN must map to the same game", saved.ID, again.ID)
+	}
+	doJSON(t, http.MethodPost, srv.URL+"/api/games", `{"source":"lichess","pgn":"1. e4 *"}`, http.StatusBadRequest, nil) // no source_id
+	doJSON(t, http.MethodPost, srv.URL+"/api/games", `{"source":"pgn","pgn":""}`, http.StatusBadRequest, nil)
+
+	var list []map[string]any
+	doJSON(t, http.MethodGet, srv.URL+"/api/games", "", http.StatusOK, &list)
+	if len(list) != 1 || list[0]["white"] != "A" || list[0]["analyzed"] != false {
+		t.Errorf("list = %v", list)
+	}
+	url := fmt.Sprintf("%s/api/games/%d", srv.URL, saved.ID)
+	var g map[string]any
+	doJSON(t, http.MethodGet, url, "", http.StatusOK, &g)
+	if g["pgn"] != "[White \"A\"]\n\n1. e4 *" || g["white_elo"] != float64(2100) {
+		t.Errorf("game = %v", g)
+	}
+	doJSON(t, http.MethodDelete, url, "", http.StatusNoContent, nil)
+	doJSON(t, http.MethodGet, url, "", http.StatusNotFound, nil)
+	doJSON(t, http.MethodGet, srv.URL+"/api/games/abc", "", http.StatusBadRequest, nil)
+}
+
+func TestWSGameJob(t *testing.T) {
+	srv := newTestServer(t)
+	conn := dial(t, srv)
+	ctx := context.Background()
+
+	var saved struct{ ID int64 }
+	doJSON(t, http.MethodPost, srv.URL+"/api/games", `{"source":"pgn","pgn":"1. e4 *"}`, http.StatusOK, &saved)
+	job := map[string]any{
+		"type": "analyze_game", "req_id": 3, "engine": "sf", "game_id": saved.ID,
+		"limit": map[string]any{"type": "depth", "value": 2},
+		"fens":  []string{startFEN, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"},
+	}
+	if err := wsjson.Write(ctx, conn, job); err != nil {
+		t.Fatal(err)
+	}
+	p := readUntil(t, conn, "job_progress")
+	if p["req_id"] != float64(3) || p["index"] != float64(0) || p["total"] != float64(2) || p["best"] != "e2e4" {
+		t.Errorf("progress = %v", p)
+	}
+	if d := readUntil(t, conn, "job_done"); d["status"] != "done" {
+		t.Errorf("done = %v", d)
+	}
+	var g map[string]any
+	doJSON(t, http.MethodGet, fmt.Sprintf("%s/api/games/%d", srv.URL, saved.ID), "", http.StatusOK, &g)
+	if g["analyzed"] != true {
+		t.Errorf("game not marked analyzed: %v", g)
+	}
+
+	// Invalid job: reported as a failed job, connection stays usable.
+	job["limit"] = map[string]any{"type": "infinite", "value": 0}
+	job["req_id"] = 4
+	if err := wsjson.Write(ctx, conn, job); err != nil {
+		t.Fatal(err)
+	}
+	if d := readUntil(t, conn, "job_done"); d["status"] != "error" || d["req_id"] != float64(4) {
+		t.Errorf("done = %v", d)
+	}
+
+	// Cancel a long job.
+	job["limit"] = map[string]any{"type": "depth", "value": 100000}
+	job["req_id"] = 5
+	if err := wsjson.Write(ctx, conn, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "cancel_job"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := readUntil(t, conn, "job_done"); d["status"] != "cancelled" || d["req_id"] != float64(5) {
+		t.Errorf("done = %v", d)
 	}
 }

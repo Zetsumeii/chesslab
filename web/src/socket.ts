@@ -1,18 +1,28 @@
-import type { ServerMsg } from './protocol';
+import type { JobMsg, LimitType, LiveMsg, ServerMsg } from './protocol';
+
+export interface GameJob {
+  engine: string;
+  limit: { type: LimitType; value: number };
+  fens: string[];
+  game_id?: number;
+}
 
 /**
  * WebSocket connection to /ws. Each analyze() gets a new request id and
  * messages tagged with an older id are dropped, so results for a position
- * the user has left never reach the UI. Reconnects automatically.
+ * the user has left never reach the UI. Full-game jobs have their own ids.
+ * Reconnects automatically.
  */
 export class AnalysisSocket {
   private ws: WebSocket | undefined;
   private reqId = 0;
+  private jobId = 0;
   private current: { fen: string; engines?: string[] } | undefined;
   private retries = 0;
 
   constructor(
-    private readonly onMessage: (msg: ServerMsg) => void,
+    private readonly onLive: (msg: LiveMsg) => void,
+    private readonly onJob: (msg: JobMsg) => void,
     private readonly onStatus: (connected: boolean) => void,
   ) {
     this.connect();
@@ -34,8 +44,12 @@ export class AnalysisSocket {
       } catch {
         return;
       }
+      if (msg.type === 'job_progress' || msg.type === 'job_done') {
+        if (msg.req_id === this.jobId) this.onJob(msg);
+        return;
+      }
       if (msg.req_id !== undefined && msg.req_id !== this.reqId) return; // stale
-      this.onMessage(msg);
+      this.onLive(msg);
     };
     ws.onclose = () => {
       this.ws = undefined;
@@ -43,6 +57,10 @@ export class AnalysisSocket {
       const delay = Math.min(5000, 250 * 2 ** this.retries++);
       setTimeout(() => this.connect(), delay);
     };
+  }
+
+  get connected(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
   }
 
   /** Drops any message for the current request from now on. */
@@ -60,6 +78,19 @@ export class AnalysisSocket {
   stop(): void {
     this.invalidate();
     this.send({ type: 'stop' });
+  }
+
+  /** Starts a full-game analysis; returns false if not connected. */
+  analyzeGame(job: GameJob): boolean {
+    if (!this.connected) return false;
+    this.jobId++;
+    this.send({ type: 'analyze_game', req_id: this.jobId, ...job });
+    return true;
+  }
+
+  cancelJob(): void {
+    this.jobId++; // ignore anything the cancelled job still sends
+    this.send({ type: 'cancel_job' });
   }
 
   private sendAnalyze(): void {

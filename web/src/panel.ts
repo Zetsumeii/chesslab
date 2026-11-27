@@ -1,7 +1,7 @@
 import type { Api } from '@lichess-org/chessground/api';
 import { computeShapes, engineBrushes } from './arrows';
 import { formatNps, formatScore, formatWdl, pvToSan, scoreToWinPercent } from './format';
-import type { EngineView, InfoMsg, ServerMsg } from './protocol';
+import type { EngineView, InfoMsg, LiveMsg } from './protocol';
 
 interface EngineDom {
   score: HTMLElement;
@@ -69,6 +69,11 @@ export class AnalysisPanel {
   /** True when at least one engine is enabled. */
   get hasEngines(): boolean {
     return [...this.engines.values()].some((e) => e.def.enabled);
+  }
+
+  /** The engine driving the eval bar (also used for full-game analysis). */
+  get mainEngine(): string | undefined {
+    return this.mainId;
   }
 
   /** (Re)builds the panel for a new engine list; clears current lines. */
@@ -151,17 +156,21 @@ export class AnalysisPanel {
     this.schedule();
   }
 
-  handle(msg: ServerMsg): void {
+  handle(msg: LiveMsg): void {
     const e = msg.engine === undefined ? undefined : this.engines.get(msg.engine);
     if (e && !e.def.enabled) return;
     switch (msg.type) {
-      case 'info':
+      case 'info': {
         if (!e) return;
+        // Keep a cached line until the live search gets deeper.
+        const prev = e.lines.get(msg.multipv);
+        if (prev?.cached && !msg.cached && msg.depth < prev.depth) return;
         e.lines.set(msg.multipv, msg);
         break;
+      }
       case 'bestmove':
         if (!e) return;
-        e.status = msg.move === '(none)' ? 'no legal move' : 'done';
+        e.status = msg.move === '(none)' ? 'no legal move' : msg.cached ? 'done (cached)' : 'done';
         break;
       case 'error':
         if (e) e.status = `error: ${msg.message}`;

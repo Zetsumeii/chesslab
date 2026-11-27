@@ -20,6 +20,8 @@ export interface InfoMsg {
   nps: number;
   time: number;
   pv: string[];
+  /** From the server's analysis cache. */
+  cached?: boolean;
 }
 
 export interface BestMoveMsg {
@@ -28,6 +30,7 @@ export interface BestMoveMsg {
   engine: string;
   move: string;
   ponder?: string;
+  cached?: boolean;
 }
 
 export interface ErrorMsg {
@@ -37,7 +40,73 @@ export interface ErrorMsg {
   message: string;
 }
 
-export type ServerMsg = InfoMsg | BestMoveMsg | ErrorMsg;
+/** One analyzed position of a full-game analysis. */
+export interface Eval {
+  score?: Score;
+  best: string;
+  depth: number;
+  pv?: string[];
+}
+
+export interface JobProgressMsg extends Eval {
+  type: 'job_progress';
+  req_id: number;
+  index: number;
+  total: number;
+  cached?: boolean;
+}
+
+export interface JobDoneMsg {
+  type: 'job_done';
+  req_id: number;
+  status: 'done' | 'cancelled' | 'error';
+  message?: string;
+}
+
+export type LiveMsg = InfoMsg | BestMoveMsg | ErrorMsg;
+export type JobMsg = JobProgressMsg | JobDoneMsg;
+export type ServerMsg = LiveMsg | JobMsg;
+
+/** Stored result of a full-game analysis. */
+export interface GameAnalysis {
+  engine: string;
+  limit: { type: LimitType; value: number };
+  evals: Eval[];
+}
+
+/** A game fetched from Lichess or Chess.com. */
+export interface ImportedGame {
+  source: 'lichess' | 'chesscom';
+  id: string;
+  white: string;
+  black: string;
+  white_elo?: number;
+  black_elo?: number;
+  result: string;
+  date: string;
+  speed: string;
+  url: string;
+  pgn: string;
+}
+
+/** A saved game (list entries have no pgn or analysis). */
+export interface SavedGame {
+  id: number;
+  source: 'pgn' | 'lichess' | 'chesscom';
+  source_id: string;
+  pgn?: string;
+  white: string;
+  black: string;
+  white_elo?: number;
+  black_elo?: number;
+  result: string;
+  date: string;
+  event: string;
+  url: string;
+  analysis?: string;
+  analyzed: boolean;
+  created_at: number;
+}
 
 export type LimitType = 'depth' | 'movetime' | 'nodes' | 'infinite';
 

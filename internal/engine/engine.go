@@ -2,9 +2,14 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,6 +235,17 @@ func optionChanges(applied, desired map[string]string, lookup func(string) (uci.
 // uci.ErrExited or uci.ErrHung and the process is restarted on the next
 // call.
 func (e *Engine) Analyze(ctx context.Context, fen string, onInfo func(uci.Info)) (uci.BestMove, error) {
+	return e.AnalyzeLimit(ctx, fen, e.Limit(), onInfo)
+}
+
+// Limit is the engine's configured search limit.
+func (e *Engine) Limit() uci.Limit {
+	d := e.Def()
+	return uci.Limit{Kind: string(d.LimitType), Value: d.LimitValue}
+}
+
+// AnalyzeLimit is Analyze with an explicit search limit.
+func (e *Engine) AnalyzeLimit(ctx context.Context, fen string, limit uci.Limit, onInfo func(uci.Info)) (uci.BestMove, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -254,7 +270,6 @@ func (e *Engine) Analyze(ctx context.Context, fen string, onInfo func(uci.Info))
 	if err := e.applyChanges(ctx, c, def); err != nil {
 		return uci.BestMove{}, err
 	}
-	limit := uci.Limit{Kind: string(def.LimitType), Value: def.LimitValue}
 	bm, err := c.Search(ctx, fen, limit, onInfo)
 	if errors.Is(err, uci.ErrExited) || errors.Is(err, uci.ErrHung) {
 		e.log.Error("engine failed", "err", err, "fen", fen)
@@ -286,6 +301,29 @@ func (e *Engine) applyChanges(ctx context.Context, c *uci.Client, def Def) error
 	}
 	e.mu.Unlock()
 	return nil
+}
+
+// SettingsHash identifies the settings that affect analysis results: the
+// engine binary (path, size and modification time, so an upgrade
+// invalidates cached results), MultiPV and extra options (e.g. lc0's
+// network). Threads and hash size only change speed and are left out.
+func (e *Engine) SettingsHash() string {
+	d := e.Def()
+	var size, mtime int64
+	if p, err := exec.LookPath(d.Path); err == nil {
+		if fi, err := os.Stat(p); err == nil {
+			size, mtime = fi.Size(), fi.ModTime().UnixNano()
+		}
+	}
+	b, _ := json.Marshal(struct {
+		Path    string
+		Size    int64
+		MTime   int64
+		MultiPV int
+		Extra   map[string]string // marshaled with sorted keys
+	}{d.Path, size, mtime, d.MultiPV, d.ExtraOptions})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:12])
 }
 
 // Close stops the engine process for good.

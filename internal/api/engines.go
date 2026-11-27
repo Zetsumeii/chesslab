@@ -71,7 +71,7 @@ func (s *Server) listEngines(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updateEngine(w http.ResponseWriter, r *http.Request) {
 	var in engineSettings
-	if !decodeJSON(w, r, &in) {
+	if !decodeJSON(w, r, &in, maxBody) {
 		return
 	}
 	d := engine.Def{
@@ -125,7 +125,12 @@ func (s *Server) engineOptions(w http.ResponseWriter, r *http.Request) {
 }
 
 // settingKeys are the app settings the frontend may read and write.
-var settingKeys = map[string]bool{"main_engine": true}
+var settingKeys = map[string]bool{
+	"main_engine":   true, // eval bar and full-game analysis engine
+	"thresholds":    true, // annotation thresholds (JSON)
+	"lichess_user":  true, // last fetched usernames
+	"chesscom_user": true,
+}
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	out := make(map[string]string, len(settingKeys))
@@ -153,7 +158,7 @@ func (s *Server) putSetting(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Value string `json:"value"`
 	}
-	if !decodeJSON(w, r, &in) {
+	if !decodeJSON(w, r, &in, maxBody) {
 		return
 	}
 	if len(in.Value) > 256 {
@@ -172,12 +177,12 @@ const maxBody = 64 << 10
 
 // decodeJSON reads a JSON request body. Requiring the JSON content type
 // also means browsers can't send it cross-site without a CORS preflight.
-func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "want application/json")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())

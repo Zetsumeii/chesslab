@@ -12,14 +12,40 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Zetsumeii/chesslab/internal/analysis"
 	"github.com/Zetsumeii/chesslab/internal/engine"
+	"github.com/Zetsumeii/chesslab/internal/importer"
+	"github.com/Zetsumeii/chesslab/internal/store"
 )
 
-// DB is the part of the store the handlers use.
+// DB is the part of the store the handlers use (*store.Store).
 type DB interface {
 	Ping(ctx context.Context) error
 	Setting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
+
+	SaveGame(ctx context.Context, g store.Game) (int64, error)
+	Games(ctx context.Context, limit int) ([]store.Game, error)
+	Game(ctx context.Context, id int64) (store.Game, error)
+	DeleteGame(ctx context.Context, id int64) error
+
+	analysis.Cache
+	analysis.GameStore
+}
+
+// Importer fetches games from online sites (*importer.Client).
+type Importer interface {
+	Lichess(ctx context.Context, user string, limit int) ([]importer.Summary, error)
+	ChessCom(ctx context.Context, user string, limit int) ([]importer.Summary, error)
+}
+
+// Deps are the server's dependencies.
+type Deps struct {
+	Log      *slog.Logger
+	DB       DB
+	Registry *engine.Registry
+	Importer Importer
+	UI       fs.FS // built frontend; nil if not embedded (development builds)
 }
 
 // Server holds the handlers' dependencies.
@@ -27,12 +53,17 @@ type Server struct {
 	log      *slog.Logger
 	db       DB
 	registry *engine.Registry
+	importer Importer
+	jobs     *analysis.Jobs
 }
 
-// New returns the application's root handler. ui is the built frontend;
-// nil means it isn't embedded (development builds).
-func New(log *slog.Logger, db DB, registry *engine.Registry, ui fs.FS) http.Handler {
-	s := &Server{log: log, db: db, registry: registry}
+// New returns the application's root handler.
+func New(d Deps) http.Handler {
+	s := &Server{log: d.Log, db: d.DB, registry: d.Registry, importer: d.Importer}
+	ui := d.UI
+	if d.Registry != nil {
+		s.jobs = analysis.NewJobs(d.Registry.Engines(), d.DB, d.DB, d.Log)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/engines", s.listEngines)
@@ -41,6 +72,11 @@ func New(log *slog.Logger, db DB, registry *engine.Registry, ui fs.FS) http.Hand
 	mux.HandleFunc("GET /api/engines/{id}/options", s.engineOptions)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings/{key}", s.putSetting)
+	mux.HandleFunc("GET /api/games", s.listGames)
+	mux.HandleFunc("POST /api/games", s.saveGame)
+	mux.HandleFunc("GET /api/games/{id}", s.getGame)
+	mux.HandleFunc("DELETE /api/games/{id}", s.deleteGame)
+	mux.HandleFunc("GET /api/import/{source}/{user}", s.importGames)
 	mux.HandleFunc("GET /ws", s.ws)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")

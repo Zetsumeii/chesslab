@@ -16,6 +16,7 @@ import (
 
 	"github.com/Zetsumeii/chesslab/internal/api"
 	"github.com/Zetsumeii/chesslab/internal/engine"
+	"github.com/Zetsumeii/chesslab/internal/importer"
 	"github.com/Zetsumeii/chesslab/internal/store"
 	"github.com/Zetsumeii/chesslab/web"
 )
@@ -67,7 +68,7 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           api.New(log, st, registry, ui),
+		Handler:           api.New(api.Deps{Log: log, DB: st, Registry: registry, Importer: importer.New(), UI: ui}),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Request contexts end on shutdown, which also closes WebSockets
 		// (Shutdown doesn't wait for hijacked connections).
