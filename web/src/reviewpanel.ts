@@ -41,9 +41,9 @@ export interface ReviewCallbacks {
 
 const ROLES: Record<string, Role> = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight' };
 /** Delay before the opponent's move, so it can be seen. */
-const OPPONENT_DELAY = 350;
-/** Pause after a correct answer before the next card. */
-const NEXT_DELAY = 500;
+const OPPONENT_DELAY = 180;
+/** Pause after a correct answer when the board jumps to a new line or position. */
+const FRESH_PAUSE = 400;
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -187,7 +187,12 @@ export class ReviewPanel {
     this.bar.value = done;
   }
 
-  private async nextCard(): Promise<void> {
+  /**
+   * Shows the next card. After an answer, a line that continues goes on at
+   * once; a jump to a new line or position waits a moment, so the result
+   * can be seen first.
+   */
+  private async nextCard(afterAnswer = false): Promise<void> {
     const gen = this.generation;
     await this.prefetch();
     if (gen !== this.generation || !this.session) return; // restarted or stopped meanwhile
@@ -199,7 +204,8 @@ export class ReviewPanel {
       return;
     }
     this.renderProgress();
-    this.show(card);
+    if (afterAnswer && card.fresh) this.timer = window.setTimeout(() => this.show(card), FRESH_PAUSE);
+    else this.show(card);
   }
 
   /** Sets up the board for a card, animating the opponent's move. */
@@ -255,7 +261,7 @@ export class ReviewPanel {
     s.accept(ply.uci);
     this.state = 'waiting';
     this.renderProgress();
-    this.timer = window.setTimeout(() => void this.nextCard(), NEXT_DELAY);
+    void this.nextCard(true);
   }
 
   /** Shows the answer; counts as a miss if not answered yet. */
