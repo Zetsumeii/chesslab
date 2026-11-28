@@ -1,5 +1,5 @@
-// Package importer fetches a player's recent games from Lichess and
-// Chess.com through their public APIs. Only the username is sent.
+// Package importer fetches a player's games from Lichess and Chess.com
+// through their public APIs. Only the username (and the filters) are sent.
 package importer
 
 import (
@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,8 +27,68 @@ var (
 	ErrInvalidUser = errors.New("invalid username")
 )
 
-// MaxGames bounds how many games one request returns.
+// MaxGames bounds how many games a "recent games" request returns.
 const MaxGames = 50
+
+// MaxStream bounds how many games one streamed request returns.
+const MaxStream = 10000
+
+// Speeds are the time control filters, as named in Query.Speeds.
+var Speeds = []string{"bullet", "blitz", "rapid", "classical"}
+
+// Query selects a player's games.
+type Query struct {
+	User string
+	// Max is the number of games wanted (newest first).
+	Max int
+	// Color keeps only games where User played this color ("white" or
+	// "black"); empty keeps both.
+	Color string
+	// Speeds keeps only these time controls (see Speeds); empty keeps all.
+	// "classical" includes correspondence (Lichess) and daily (Chess.com).
+	Speeds []string
+	// maxArchives bounds the Chess.com monthly archives read (0 = all).
+	maxArchives int
+}
+
+func (q Query) validate(limit int) (Query, error) {
+	if !userPattern.MatchString(q.User) {
+		return q, ErrInvalidUser
+	}
+	if q.Color != "" && q.Color != "white" && q.Color != "black" {
+		return q, fmt.Errorf("invalid color %q", q.Color)
+	}
+	for _, s := range q.Speeds {
+		if !slices.Contains(Speeds, s) {
+			return q, fmt.Errorf("invalid time control %q", s)
+		}
+	}
+	q.Max = min(max(q.Max, 1), limit)
+	return q, nil
+}
+
+// wants reports whether a game played by q.User as color, at a site's
+// time control, matches the filters.
+func (q Query) wants(color, speed string) bool {
+	if q.Color != "" && q.Color != color {
+		return false
+	}
+	if len(q.Speeds) == 0 {
+		return true
+	}
+	return slices.Contains(q.Speeds, speedClass(speed))
+}
+
+// speedClass maps a site's time control name to one of Speeds.
+func speedClass(speed string) string {
+	switch speed {
+	case "ultraBullet", "bullet":
+		return "bullet"
+	case "correspondence", "daily", "classical":
+		return "classical"
+	}
+	return speed
+}
 
 // Summary is one fetched game.
 type Summary struct {
@@ -54,8 +115,12 @@ type Client struct {
 
 // New returns a client for the real sites.
 func New() *Client {
+	// No overall timeout: a stream of thousands of games takes minutes.
+	// Requests are bounded by their context and by the header timeout.
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 30 * time.Second
 	return &Client{
-		HTTP:        &http.Client{Timeout: 30 * time.Second},
+		HTTP:        &http.Client{Transport: tr},
 		LichessURL:  "https://lichess.org",
 		ChessComURL: "https://api.chess.com",
 		UserAgent:   "chesslab/0.1 (open source chess analysis app)",
@@ -64,14 +129,7 @@ func New() *Client {
 
 var userPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,30}$`)
 
-func checkArgs(user string, limit int) (int, error) {
-	if !userPattern.MatchString(user) {
-		return 0, ErrInvalidUser
-	}
-	return min(max(limit, 1), MaxGames), nil
-}
-
-const maxResponse = 32 << 20
+const maxResponse = 64 << 20
 
 func (c *Client) get(ctx context.Context, u, accept string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -137,25 +195,48 @@ type lichessGame struct {
 
 // Lichess returns up to limit recent standard games of user, newest first.
 func (c *Client) Lichess(ctx context.Context, user string, limit int) ([]Summary, error) {
-	limit, err := checkArgs(user, limit)
+	return collect(ctx, c.StreamLichess, Query{User: user, Max: min(limit, MaxGames)})
+}
+
+// StreamLichess sends the games matching q to emit as Lichess streams
+// them, newest first. Variants other than standard (and games from a
+// position) are skipped. It stops at the first error emit returns.
+func (c *Client) StreamLichess(ctx context.Context, q Query, emit func(Summary) error) error {
+	q, err := q.validate(MaxStream)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	q := url.Values{
-		"max":       {fmt.Sprint(limit)},
+	params := url.Values{
+		"max":       {fmt.Sprint(q.Max)},
 		"pgnInJson": {"true"},
 		"clocks":    {"false"},
 		"evals":     {"false"},
 		"opening":   {"false"},
 	}
-	u := c.LichessURL + "/api/games/user/" + url.PathEscape(user) + "?" + q.Encode()
+	if q.Color != "" {
+		params.Set("color", q.Color)
+	}
+	if len(q.Speeds) > 0 {
+		var perf []string
+		for _, s := range q.Speeds {
+			switch s {
+			case "bullet":
+				perf = append(perf, "ultraBullet", "bullet")
+			case "classical":
+				perf = append(perf, "classical", "correspondence")
+			default:
+				perf = append(perf, s)
+			}
+		}
+		params.Set("perfType", strings.Join(perf, ","))
+	}
+	u := c.LichessURL + "/api/games/user/" + url.PathEscape(q.User) + "?" + params.Encode()
 	body, err := c.get(ctx, u, "application/x-ndjson")
 	if err != nil {
-		return nil, fmt.Errorf("lichess: %w", err)
+		return fmt.Errorf("lichess: %w", err)
 	}
 	defer body.Close()
 
-	games := []Summary{}
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
 	for sc.Scan() {
@@ -165,12 +246,12 @@ func (c *Client) Lichess(ctx context.Context, user string, limit int) ([]Summary
 		}
 		var g lichessGame
 		if err := json.Unmarshal([]byte(line), &g); err != nil {
-			return nil, fmt.Errorf("lichess: bad response: %w", err)
+			return fmt.Errorf("lichess: bad response: %w", err)
 		}
 		if (g.Variant != "standard" && g.Variant != "fromPosition") || g.Status == "aborted" || g.PGN == "" {
 			continue
 		}
-		games = append(games, Summary{
+		if err := emit(Summary{
 			Source: "lichess", ID: g.ID,
 			White: g.Players.White.name(), Black: g.Players.Black.name(),
 			WhiteElo: g.Players.White.Rating, BlackElo: g.Players.Black.Rating,
@@ -179,10 +260,25 @@ func (c *Client) Lichess(ctx context.Context, user string, limit int) ([]Summary
 			Speed:  g.Speed,
 			URL:    c.LichessURL + "/" + g.ID,
 			PGN:    g.PGN,
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("lichess: %w", err)
+		return fmt.Errorf("lichess: %w", err)
+	}
+	return nil
+}
+
+// collect gathers a stream into a slice.
+func collect(ctx context.Context, stream func(context.Context, Query, func(Summary) error) error, q Query) ([]Summary, error) {
+	games := []Summary{}
+	err := stream(ctx, q, func(s Summary) error {
+		games = append(games, s)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return games, nil
 }
@@ -217,44 +313,60 @@ type chessComGame struct {
 	Black     chessComPlayer `json:"black"`
 }
 
-// maxArchives bounds how many monthly archives are read to find games.
-const maxArchives = 3
+// recentArchives bounds the monthly archives read for "recent games".
+const recentArchives = 3
 
 // ChessCom returns up to limit recent standard games of user, newest first.
-// Chess.com groups games in monthly archives; the most recent ones are
-// read until enough games are found.
 func (c *Client) ChessCom(ctx context.Context, user string, limit int) ([]Summary, error) {
-	limit, err := checkArgs(user, limit)
+	return collect(ctx, c.StreamChessCom, Query{User: user, Max: min(limit, MaxGames), maxArchives: recentArchives})
+}
+
+// StreamChessCom sends the standard games matching q to emit, newest
+// first. Chess.com groups games in monthly archives: they are read from
+// the most recent one until enough games are found.
+func (c *Client) StreamChessCom(ctx context.Context, q Query, emit func(Summary) error) error {
+	q, err := q.validate(MaxStream)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	base := c.ChessComURL + "/pub/player/" + url.PathEscape(strings.ToLower(user))
+	base := c.ChessComURL + "/pub/player/" + url.PathEscape(strings.ToLower(q.User))
 	var archives struct {
 		Archives []string `json:"archives"`
 	}
 	if err := c.getJSON(ctx, base+"/games/archives", &archives); err != nil {
-		return nil, fmt.Errorf("chess.com: %w", err)
+		return fmt.Errorf("chess.com: %w", err)
 	}
 
-	games := []Summary{}
-	for i := len(archives.Archives) - 1; i >= 0 && i >= len(archives.Archives)-maxArchives && len(games) < limit; i-- {
+	sent, read := 0, 0
+	for i := len(archives.Archives) - 1; i >= 0 && sent < q.Max; i-- {
+		if q.maxArchives > 0 && read == q.maxArchives {
+			break
+		}
 		// Only follow archive URLs on the API host, as listed by the API.
 		month, ok := archivePath(archives.Archives[i])
 		if !ok {
 			continue
 		}
+		read++
 		var archive struct {
 			Games []chessComGame `json:"games"`
 		}
 		if err := c.getJSON(ctx, base+"/games/"+month, &archive); err != nil {
-			return nil, fmt.Errorf("chess.com: %w", err)
+			return fmt.Errorf("chess.com: %w", err)
 		}
-		for j := len(archive.Games) - 1; j >= 0 && len(games) < limit; j-- { // newest last
+		for j := len(archive.Games) - 1; j >= 0 && sent < q.Max; j-- { // newest last
 			g := archive.Games[j]
 			if g.Rules != "chess" || g.PGN == "" {
 				continue
 			}
-			games = append(games, Summary{
+			color := "black"
+			if strings.EqualFold(g.White.Username, q.User) {
+				color = "white"
+			}
+			if !q.wants(color, g.TimeClass) {
+				continue
+			}
+			if err := emit(Summary{
 				Source: "chesscom", ID: path.Base(g.URL),
 				White: g.White.Username, Black: g.Black.Username,
 				WhiteElo: g.White.Rating, BlackElo: g.Black.Rating,
@@ -263,10 +375,13 @@ func (c *Client) ChessCom(ctx context.Context, user string, limit int) ([]Summar
 				Speed:  g.TimeClass,
 				URL:    g.URL,
 				PGN:    g.PGN,
-			})
+			}); err != nil {
+				return err
+			}
+			sent++
 		}
 	}
-	return games, nil
+	return nil
 }
 
 var archiveMonth = regexp.MustCompile(`/games/(\d{4}/\d{2})$`)

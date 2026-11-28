@@ -17,9 +17,11 @@ import type { EnginesResponse, EngineView, Eval, GameAnalysis, JobMsg, LimitType
 import { openEngineSettings, setEnabled } from './settings';
 import { AnalysisSocket } from './socket';
 import { type Color, REP_BRUSHES, lineMoves } from './repertoire';
+import { BOOK_BRUSHES } from './playerbook';
+import { PlayerPanel } from './playerpanel';
 import { RepertoirePanel } from './reppanel';
 import type { ReviewMode } from './review';
-import { ReviewPanel } from './reviewpanel';
+import { type ReviewOptions, ReviewPanel } from './reviewpanel';
 
 /** Delay before analyzing a position, so fast navigation doesn't spam engines. */
 const ANALYZE_DEBOUNCE_MS = 100;
@@ -46,6 +48,8 @@ const ui = {
   reviewContainer: el<HTMLDivElement>('review-container'),
   modeAnalysis: el<HTMLButtonElement>('mode-analysis'),
   modeRep: el<HTMLButtonElement>('mode-rep'),
+  modePlayers: el<HTMLButtonElement>('mode-players'),
+  playerContainer: el<HTMLDivElement>('player-container'),
   mainlineBtn: el<HTMLButtonElement>('btn-mainline'),
   jobStart: el<HTMLButtonElement>('job-start'),
   jobCancel: el<HTMLButtonElement>('job-cancel'),
@@ -67,7 +71,8 @@ let gameId: number | undefined;
 let evals: (Eval | undefined)[] = [];
 let judgments: (Judgment | undefined)[] = [];
 let thresholds: Thresholds = parseThresholds(undefined);
-let settings: Record<string, string> = {};
+/** App settings; updated in place, as panels keep a reference to it. */
+const settings: Record<string, string> = {};
 
 const cg = Chessground(ui.board, {
   movable: { free: false, showDests: true, events: { after: onBoardMove } },
@@ -137,7 +142,7 @@ async function loadEngines(): Promise<void> {
       api<Record<string, string>>('GET', '/api/settings'),
     ]);
     engines = res.engines;
-    settings = s;
+    Object.assign(settings, s);
     thresholds = parseThresholds(s.thresholds);
     renderThresholds();
     panel.setEngines(engines, res.num_cpu, s.main_engine);
@@ -411,6 +416,7 @@ function sync(): void {
   renderStatus();
   renderMoves(false);
   if (mode === 'rep') repPanel.setPosition(game.fen());
+  else if (mode === 'players') playerPanel.setPosition(game.fen());
   if (!ui.graph.hidden) graph.setCursor(game.divergence === -1 ? game.ply : game.divergence);
   if (document.activeElement !== ui.fen) ui.fen.value = game.fen();
   ui.jobStart.disabled = jobEngine !== undefined || game.mainline.length === 0;
@@ -549,11 +555,29 @@ function setOrientation(color: Color): void {
 
 // --- modes: analysis / repertoire ---------------------------------------------
 
-type Mode = 'analysis' | 'rep' | 'review';
+type Mode = 'analysis' | 'rep' | 'review' | 'players';
 let mode: Mode = 'analysis';
 /** The other mode's board state, restored when switching back. */
-let parked: { game: Game; gameId: number | undefined; evals: (Eval | undefined)[]; orientation: Color } | undefined;
+/** Each tab's board state, restored when switching back to it. */
+const parked = new Map<Mode, { game: Game; gameId: number | undefined; evals: (Eval | undefined)[]; orientation: Color }>();
 let repLoaded = false;
+let playersLoaded = false;
+
+// --- player books (created before the repertoire panel, which lists them) ---
+
+for (const b of BOOK_BRUSHES) cg.state.drawable.brushes[b.key] = b;
+
+const playerPanel = new PlayerPanel({
+  onPlay: playUci,
+  onShapes: (shapes) => panel.setExtraShapes(shapes),
+  onOpen(color) {
+    // Study the player's book from their side: flipped for Black.
+    setOrientation(color);
+    setGame(new Game());
+  },
+  settings,
+});
+ui.playerContainer.append(playerPanel.el);
 
 const repPanel = new RepertoirePanel({
   onPlay: playUci,
@@ -568,7 +592,11 @@ const repPanel = new RepertoirePanel({
     api('PUT', '/api/settings/repertoire', { value: String(id) }).catch(() => {});
   },
   onReview: startReview,
-  engines: () => engines.filter((e) => e.enabled).map((e) => ({ id: e.id, name: e.name })),
+  // Engines, and the books of players who have the other color.
+  opponents: (color) => [
+    ...engines.filter((e) => e.enabled).map((e) => ({ id: `engine:${e.id}`, name: e.name })),
+    ...playerPanel.bookList.filter((b) => b.color !== color).map((b) => ({ id: `book:${b.id}`, name: `${b.username} (${b.source === 'lichess' ? 'Lichess' : 'Chess.com'})` })),
+  ],
 });
 ui.repContainer.append(repPanel.el);
 
@@ -600,6 +628,8 @@ const reviewPanel = new ReviewPanel({
 });
 ui.reviewContainer.append(reviewPanel.el);
 
+
+
 function startReview(rmode: ReviewMode, fromHere: boolean, opponentId?: string): void {
   const book = repPanel.currentBook;
   if (!book || mode !== 'rep') return;
@@ -611,11 +641,16 @@ function startReview(rmode: ReviewMode, fromHere: boolean, opponentId?: string):
   ui.repContainer.hidden = true;
   ui.reviewContainer.hidden = false;
   setOrientation(book.rep.color);
-  const opponent = engines.find((e) => e.id === opponentId);
-  reviewPanel.start(book, rmode, root, {
-    schedule: repPanel.schedule,
-    ...(opponent ? { opponent: { id: opponent.id, name: opponent.name } } : {}),
-  });
+  const [kind, id] = (opponentId ?? '').split(':');
+  let opponent: ReviewOptions['opponent'];
+  if (kind === 'engine') {
+    const e = engines.find((x) => x.id === id);
+    if (e) opponent = { kind: 'engine', id: e.id, name: e.name };
+  } else if (kind === 'book') {
+    const b = playerPanel.bookList.find((x) => String(x.id) === id);
+    if (b) opponent = { kind: 'book', id: String(b.id), name: b.username, book: b };
+  }
+  reviewPanel.start(book, rmode, root, { schedule: repPanel.schedule, ...(opponent ? { opponent } : {}) });
 }
 
 function exitReview(): void {
@@ -638,15 +673,16 @@ function setMode(next: Mode): void {
     socket.cancelJob();
     endJob('Cancelled.');
   }
-  const current = { game, gameId, evals, orientation: cg.state.orientation };
+  parked.set(mode, { game, gameId, evals, orientation: cg.state.orientation });
   mode = next;
-  const restore = parked;
-  parked = current;
+  const restore = parked.get(next);
   ui.modeAnalysis.classList.toggle('active', mode === 'analysis');
   ui.modeRep.classList.toggle('active', mode === 'rep');
+  ui.modePlayers.classList.toggle('active', mode === 'players');
   for (const e of document.querySelectorAll<HTMLElement>('.analysis-only')) e.hidden = mode !== 'analysis';
   ui.repContainer.hidden = mode !== 'rep';
-  if (mode === 'analysis') panel.setExtraShapes([]);
+  ui.playerContainer.hidden = mode !== 'players';
+  panel.setExtraShapes([]); // the tab's panel redraws its own arrows
 
   game = restore?.game ?? new Game();
   gameId = restore?.gameId;
@@ -655,9 +691,21 @@ function setMode(next: Mode): void {
   renderGameInfo();
   updateAnnotations();
   sync();
-  if (mode === 'rep' && !repLoaded) {
-    repLoaded = true;
-    void repPanel.load(Number(settings.repertoire) || undefined);
+  if (mode === 'rep') {
+    if (!repLoaded) {
+      repLoaded = true;
+      void repPanel.load(Number(settings.repertoire) || undefined);
+    } else {
+      repPanel.setPosition(game.fen()); // redraw its arrows
+    }
+  }
+  if (mode === 'players') {
+    if (!playersLoaded) {
+      playersLoaded = true;
+      void playerPanel.load();
+    } else {
+      playerPanel.setPosition(game.fen());
+    }
   }
 }
 
@@ -671,6 +719,7 @@ el('btn-new').addEventListener('click', () => newGame());
 el('btn-flip').addEventListener('click', flip);
 ui.modeAnalysis.addEventListener('click', () => setMode('analysis'));
 ui.modeRep.addEventListener('click', () => setMode('rep'));
+ui.modePlayers.addEventListener('click', () => setMode('players'));
 el('btn-takeback').addEventListener('click', takeBack);
 el('nav-first').addEventListener('click', () => navigate(0));
 el('nav-prev').addEventListener('click', () => navigate(game.ply - 1));
@@ -738,6 +787,9 @@ document.addEventListener('keydown', (e) => {
       break;
     case 'r':
       setMode(mode === 'rep' ? 'analysis' : 'rep');
+      break;
+    case 'p':
+      setMode(mode === 'players' ? 'analysis' : 'players');
       break;
     case 'a':
       ui.analysisOn.checked = !ui.analysisOn.checked;

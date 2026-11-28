@@ -28,8 +28,8 @@ export interface RepPanelCallbacks {
   remember(id: number): void;
   /** Start a review (from the current position if fromHere; opponent = engine id for weighted lines). */
   onReview(mode: ReviewMode, fromHere: boolean, opponent?: string): void;
-  /** Engines that can play the opponent in line reviews. */
-  engines(): { id: string; name: string }[];
+  /** Who can play the opponent in line reviews of a repertoire of `color` (ids are opaque). */
+  opponents(color: Color): { id: string; name: string }[];
 }
 
 /** "today", "yesterday", "3 days ago". */
@@ -178,7 +178,7 @@ export class RepertoirePanel {
     uniform.value = '';
     this.opponent.replaceChildren(
       uniform,
-      ...this.cb.engines().map((e) => {
+      ...this.cb.opponents(this.book?.rep.color ?? 'white').map((e) => {
         const o = h('option', '', `opponent: like ${e.name}`);
         o.value = e.id;
         return o;
@@ -205,6 +205,7 @@ export class RepertoirePanel {
     }
     this.select.value = String(id);
     void this.refreshStats();
+    this.renderOpponents(); // book opponents depend on the color
     if (switched) {
       // A reload of the same repertoire keeps the board where it is.
       this.message.textContent = '';

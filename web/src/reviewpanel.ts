@@ -4,6 +4,7 @@ import type { Role, SquareName } from 'chessops';
 import { api } from './api';
 import { describeUci } from './format';
 import { Game } from './game';
+import { type BookMove, type PlayerBookMeta, PlayerBookView, bookWeights } from './playerbook';
 import type { MoveProb } from './protocol';
 import { type RepMove, type RepertoireBook, keyToFen } from './repertoire';
 import { type Card, type ReviewMode, ReviewSession, type Schedule } from './review';
@@ -11,8 +12,11 @@ import { type Card, type ReviewMode, ReviewSession, type Schedule } from './revi
 export interface ReviewOptions {
   /** FSRS schedule per position (due mode). */
   schedule?: ReadonlyMap<string, Schedule>;
-  /** Engine whose move odds weight the opponent's choices (lines mode). */
-  opponent?: { id: string; name: string };
+  /**
+   * Who the opponent plays like in lines mode: an engine's move odds
+   * (e.g. Maia), or how often a player played each reply (player book).
+   */
+  opponent?: { kind: 'engine'; id: string; name: string } | { kind: 'book'; id: string; name: string; book: PlayerBookMeta };
 }
 
 /** Floor weight (%) for prepared replies the engine finds unlikely. */
@@ -73,6 +77,8 @@ export class ReviewPanel {
   /** Move odds per position key (standard UCI → %), fetched from the opponent engine. */
   private odds = new Map<string, Map<string, number>>();
   private oddsError = '';
+  /** Player book of the opponent, loaded at the start of a lines review. */
+  private oppBook: PlayerBookView | undefined;
   /** Increments on every start, to drop work from a previous session. */
   private generation = 0;
 
@@ -102,6 +108,7 @@ export class ReviewPanel {
     this.options = options;
     this.odds = new Map();
     this.oddsError = '';
+    this.oppBook = undefined;
     const opponent = mode === 'lines' ? options.opponent : undefined;
     const sessionOpts: ConstructorParameters<typeof ReviewSession>[3] = {};
     if (options.schedule) sessionOpts.schedule = options.schedule;
@@ -118,17 +125,28 @@ export class ReviewPanel {
     void this.nextCard();
   }
 
-  /** Weights for the opponent's replies from the fetched move odds. */
+  /** Weights for the opponent's replies (player book counts, or engine odds). */
   private weights(fromKey: string, replies: readonly RepMove[]): number[] | undefined {
+    if (this.oppBook) return bookWeights(this.oppBook, fromKey, replies);
     const odds = this.odds.get(fromKey);
     return odds ? replies.map((r) => Math.max(odds.get(r.uci) ?? 0, MIN_REPLY_WEIGHT)) : undefined;
   }
 
-  /** Fetches the opponent engine's move odds where it will choose next. */
+  /** Loads what the opponent needs to choose: its player book, or engine odds. */
   private async prefetch(): Promise<void> {
     const opponent = this.options.opponent;
     const s = this.session;
     if (!opponent || !s || s.mode !== 'lines' || this.oddsError) return;
+    if (opponent.kind === 'book') {
+      if (this.oppBook) return;
+      try {
+        const moves = await api<BookMove[]>('GET', `/api/player-books/${opponent.id}/moves`);
+        this.oppBook = new PlayerBookView(opponent.book, moves);
+      } catch (e) {
+        this.oddsError = `${opponent.name}'s book unavailable (${e instanceof Error ? e.message : String(e)}): replies are picked uniformly.`;
+      }
+      return;
+    }
     for (const key of s.upcoming()) {
       if (this.odds.has(key)) continue;
       const fen = keyToFen(key);

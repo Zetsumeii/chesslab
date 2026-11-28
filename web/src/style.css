@@ -884,3 +884,64 @@ body.reviewing .fen {
 .rep-review {
   font-size: 13px;
 }
+
+/* Player books */
+.book-moves {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-moves th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 4px;
+}
+
+.book-moves td {
+  padding: 2px 4px;
+  border-top: 1px solid var(--border);
+}
+
+.book-moves td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.book-moves button.san {
+  min-width: 60px;
+  text-align: left;
+  font-weight: 600;
+  border-left: 4px solid #8a3ffc;
+}
+
+.wdl-bar {
+  display: flex;
+  width: 100%;
+  min-width: 80px;
+  height: 10px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.wdl-bar .w {
+  background: #f0f0ec;
+  border: 1px solid #c8c8c2;
+  box-sizing: border-box;
+}
+
+.wdl-bar .d {
+  background: #9a9a94;
+}
+
+.wdl-bar .l {
+  background: #3a3935;
+}
+
+dialog.settings progress {
+  width: 100%;
+}

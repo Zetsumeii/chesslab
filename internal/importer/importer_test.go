@@ -144,3 +144,94 @@ func TestArchivePath(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamLichessFilters(t *testing.T) {
+	c, gotURL := newLichess(t, http.StatusOK, lichessNDJSON)
+	var games []Summary
+	err := c.StreamLichess(context.Background(), Query{User: "alice", Max: 5000, Color: "black", Speeds: []string{"bullet", "classical"}},
+		func(s Summary) error { games = append(games, s); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"max=5000", "color=black", "perfType=ultraBullet%2Cbullet%2Cclassical%2Ccorrespondence"} {
+		if !strings.Contains(*gotURL, want) {
+			t.Errorf("request URL %s lacks %s", *gotURL, want)
+		}
+	}
+	if len(games) != 2 {
+		t.Errorf("got %d games", len(games))
+	}
+
+	// emit errors stop the stream.
+	stop := errors.New("stop")
+	n := 0
+	err = c.StreamLichess(context.Background(), Query{User: "alice", Max: 10}, func(Summary) error { n++; return stop })
+	if !errors.Is(err, stop) || n != 1 {
+		t.Errorf("err = %v after %d games", err, n)
+	}
+
+	for _, q := range []Query{{User: "alice", Color: "green"}, {User: "alice", Speeds: []string{"hyper"}}, {User: "a"}} {
+		if err := c.StreamLichess(context.Background(), q, func(Summary) error { return nil }); err == nil {
+			t.Errorf("query %+v accepted", q)
+		}
+	}
+}
+
+func TestStreamChessComFilters(t *testing.T) {
+	// Five monthly archives (more than the 3 read for "recent games"), two
+	// games each: alice as White in blitz, as Black in daily.
+	months := []string{"2026/07", "2026/08", "2026/09", "2026/10", "2026/11"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pub/player/alice/games/archives" {
+			var urls []string
+			for _, m := range months {
+				urls = append(urls, fmt.Sprintf("%q", "https://api.chess.com/pub/player/alice/games/"+m))
+			}
+			fmt.Fprintf(w, `{"archives":[%s]}`, strings.Join(urls, ","))
+			return
+		}
+		for i, m := range months {
+			if r.URL.Path == "/pub/player/alice/games/"+m {
+				white := fmt.Sprintf(`{"url":"https://www.chess.com/game/live/%d","pgn":"1. e4 *","end_time":%d,"time_class":"blitz","rules":"chess","white":{"username":"Alice","result":"win"},"black":{"username":"bob","result":"resigned"}}`, 10*i, 1700000000+10*i)
+				black := fmt.Sprintf(`{"url":"https://www.chess.com/game/daily/%d","pgn":"1. d4 *","end_time":%d,"time_class":"daily","rules":"chess","white":{"username":"bob","result":"win"},"black":{"username":"alice","result":"timeout"}}`, 10*i+1, 1700000001+10*i)
+				fmt.Fprintf(w, `{"games":[%s,%s]}`, white, black)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := New()
+	c.ChessComURL = srv.URL
+
+	tests := []struct {
+		name string
+		q    Query
+		want int
+		ids  string
+	}{
+		{"all games, all archives", Query{User: "alice", Max: 100}, 10, ""},
+		{"as black only", Query{User: "alice", Max: 100, Color: "black"}, 5, "41 31 21 11 1"},
+		{"blitz only", Query{User: "alice", Max: 100, Speeds: []string{"blitz"}}, 5, "40 30 20 10 0"},
+		{"classical = daily", Query{User: "alice", Max: 100, Color: "black", Speeds: []string{"classical"}}, 5, ""},
+		{"stops at max", Query{User: "alice", Max: 3, Color: "white"}, 3, "40 30 20"},
+		{"no match", Query{User: "alice", Max: 100, Color: "white", Speeds: []string{"bullet"}}, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ids []string
+			err := c.StreamChessCom(context.Background(), tt.q, func(s Summary) error { ids = append(ids, s.ID); return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ids) != tt.want || (tt.ids != "" && strings.Join(ids, " ") != tt.ids) {
+				t.Errorf("ids = %v", ids)
+			}
+		})
+	}
+	// "Recent games" still reads only the last 3 months.
+	recent, err := c.ChessCom(context.Background(), "alice", 50)
+	if err != nil || len(recent) != 6 {
+		t.Errorf("recent = %d games, %v", len(recent), err)
+	}
+}

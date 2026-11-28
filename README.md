@@ -52,6 +52,13 @@ Early development. Working today:
   move is taken back and the expected move is shown with an arrow; you play it to continue, and
   the position comes back later in the session. Engines and arrows are hidden while reviewing.
   Each position keeps statistics (reviews, misses, last review), shown in the explorer.
+- **Player books** (Players tab, key `p`): fetch a player's games from Lichess or Chess.com,
+  choosing the number of games, the depth (in moves), the colors and the time controls. One book
+  is built per color: at each position, the moves played with how often and how the player
+  scored. The board is oriented to the player's side (flipped for their Black book). "Copy to
+  repertoire" turns the moves played at least N times into a repertoire to study, and line reviews
+  of your own repertoire can make the opponent play like that player (weighted by how often they
+  chose each reply), to prepare against them. Only the counts are kept, not the games.
 - **Spaced repetition**: every review answer schedules the position's next review with
   [FSRS-6](https://github.com/open-spaced-repetition/py-fsrs) (default parameters, 90% target
   retention; right = Good, wrong = Again). "Due" reviews the positions scheduled for today, most
@@ -72,6 +79,7 @@ Play moves by dragging pieces. Analysis restarts on every new position.
 | Backspace | take back (inside a loaded game: step back) |
 | o | open a game |
 | r | switch between Analysis and Repertoire |
+| p | switch to the Players tab |
 | h / Esc | during a review: show the answer / stop |
 | f | flip the board |
 | a | toggle engine analysis |
@@ -184,7 +192,7 @@ internal/api/       HTTP and WebSocket handlers
 internal/uci/       generic UCI client (one engine process per client)
 internal/engine/    engine definitions and registry, process lifecycle (auto-restart, live settings)
 internal/analysis/  live analysis, analysis cache, full-game analysis jobs, info throttling
-internal/importer/  Lichess and Chess.com game fetching
+internal/importer/  Lichess and Chess.com game fetching (recent games, filtered streams)
 internal/repertoire/ repertoire rules: user moves, validation, branch deletion, reviews
 internal/srs/       FSRS-6 spaced repetition scheduler
 internal/store/     SQLite, embedded migrations, queries

@@ -264,3 +264,37 @@ func TestReviewStats(t *testing.T) {
 		t.Errorf("log rows after delete = %d, %v", logged, err)
 	}
 }
+
+func TestPlayerBooks(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	moves := []BookMove{
+		{FromKey: "S", UCI: "e2e4", SAN: "e4", ToKey: "A", Games: 10, Wins: 6, Draws: 2, Losses: 2},
+		{FromKey: "A", UCI: "c7c5", SAN: "c5", ToKey: "B", Games: 4, Wins: 3, Draws: 0, Losses: 1},
+	}
+	id, err := s.CreatePlayerBook(ctx, PlayerBook{Source: "lichess", Username: "alice", Color: "white", Games: 10, MaxPlies: 30, Speeds: "blitz,rapid"}, moves)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePlayerBook(ctx, PlayerBook{Source: "fics", Username: "x", Color: "white", Games: 1, MaxPlies: 1}, nil); err == nil {
+		t.Error("accepted an unknown source")
+	}
+	books, err := s.PlayerBooks(ctx)
+	if err != nil || len(books) != 1 || books[0].Username != "alice" || books[0].MoveCount != 2 || books[0].Speeds != "blitz,rapid" {
+		t.Fatalf("books = %+v, %v", books, err)
+	}
+	got, err := s.PlayerBookMoves(ctx, id)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("moves = %+v, %v", got, err)
+	}
+	if _, err := s.PlayerBookMoves(ctx, 999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing book: err = %v", err)
+	}
+	if err := s.DeletePlayerBook(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM player_book_moves`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("moves left after delete: %d, %v", n, err)
+	}
+}

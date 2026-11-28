@@ -33,12 +33,15 @@ type DB interface {
 	analysis.GameStore
 	RepertoireDB
 	ReviewDB
+	PlayerBookDB
 }
 
 // Importer fetches games from online sites (*importer.Client).
 type Importer interface {
 	Lichess(ctx context.Context, user string, limit int) ([]importer.Summary, error)
 	ChessCom(ctx context.Context, user string, limit int) ([]importer.Summary, error)
+	StreamLichess(ctx context.Context, q importer.Query, emit func(importer.Summary) error) error
+	StreamChessCom(ctx context.Context, q importer.Query, emit func(importer.Summary) error) error
 }
 
 // Deps are the server's dependencies.
@@ -80,6 +83,11 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/games/{id}", s.getGame)
 	mux.HandleFunc("DELETE /api/games/{id}", s.deleteGame)
 	mux.HandleFunc("GET /api/import/{source}/{user}", s.importGames)
+	mux.HandleFunc("GET /api/import/{source}/{user}/stream", s.streamGames)
+	mux.HandleFunc("GET /api/player-books", s.listPlayerBooks)
+	mux.HandleFunc("POST /api/player-books", s.createPlayerBook)
+	mux.HandleFunc("GET /api/player-books/{id}/moves", s.playerBookMoves)
+	mux.HandleFunc("DELETE /api/player-books/{id}", s.deletePlayerBook)
 	mux.HandleFunc("GET /api/repertoires", s.listRepertoires)
 	mux.HandleFunc("POST /api/repertoires", s.createRepertoire)
 	mux.HandleFunc("PUT /api/repertoires/{id}", s.renameRepertoire)

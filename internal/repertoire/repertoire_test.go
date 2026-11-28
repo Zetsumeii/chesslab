@@ -105,3 +105,41 @@ func TestPrepare(t *testing.T) {
 		}
 	}
 }
+
+func TestValidBook(t *testing.T) {
+	afterE4 := "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+	ok := store.PlayerBook{Source: "lichess", Username: "alice", Color: "white", Games: 3, MaxPlies: 20}
+	move := store.BookMove{FromKey: InitialKey, UCI: "e2e4", SAN: "e4", ToKey: afterE4, Games: 3, Wins: 2, Draws: 1}
+	if err := ValidBook(ok, []store.BookMove{move}); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		b    func(*store.PlayerBook)
+		m    func(*store.BookMove)
+	}{
+		{"source", func(b *store.PlayerBook) { b.Source = "fics" }, nil},
+		{"username", func(b *store.PlayerBook) { b.Username = "../x" }, nil},
+		{"color", func(b *store.PlayerBook) { b.Color = "red" }, nil},
+		{"no games", func(b *store.PlayerBook) { b.Games = 0 }, nil},
+		{"depth", func(b *store.PlayerBook) { b.MaxPlies = MaxBookPlies + 1 }, nil},
+		{"bad key", nil, func(m *store.BookMove) { m.ToKey = "x" }},
+		{"bad uci", nil, func(m *store.BookMove) { m.UCI = "e2e9" }},
+		{"counts", nil, func(m *store.BookMove) { m.Wins = 5 }},
+		{"zero games", nil, func(m *store.BookMove) { m.Games, m.Wins, m.Draws = 0, 0, 0 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, m := ok, move
+			if tt.b != nil {
+				tt.b(&b)
+			}
+			if tt.m != nil {
+				tt.m(&m)
+			}
+			if err := ValidBook(b, []store.BookMove{m}); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+}

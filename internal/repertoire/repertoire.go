@@ -52,16 +52,10 @@ func Prepare(color string, moves []store.RepMove) ([]store.RepMove, error) {
 	}
 	out := make([]store.RepMove, len(moves))
 	for i, m := range moves {
-		side, err := sideOf(m.FromKey)
-		if err != nil {
+		if err := validMove(m.FromKey, m.ToKey, m.UCI, m.SAN); err != nil {
 			return nil, fmt.Errorf("move %d: %w", i, err)
 		}
-		if _, err := sideOf(m.ToKey); err != nil {
-			return nil, fmt.Errorf("move %d: %w", i, err)
-		}
-		if !uciPattern.MatchString(m.UCI) || !sanPattern.MatchString(m.SAN) {
-			return nil, fmt.Errorf("move %d: invalid move %q / %q", i, m.UCI, m.SAN)
-		}
+		side, _ := sideOf(m.FromKey)
 		if err := ValidComment(m.Comment); err != nil {
 			return nil, fmt.Errorf("move %d: %w", i, err)
 		}
@@ -140,6 +134,57 @@ func ValidReview(positionKey, uci string) error {
 	}
 	if uci != "" && !uciPattern.MatchString(uci) {
 		return fmt.Errorf("invalid move %q", uci)
+	}
+	return nil
+}
+
+// validMove checks the fields of a move between two position keys.
+func validMove(fromKey, toKey, uci, san string) error {
+	if _, err := sideOf(fromKey); err != nil {
+		return err
+	}
+	if _, err := sideOf(toKey); err != nil {
+		return err
+	}
+	if !uciPattern.MatchString(uci) || !sanPattern.MatchString(san) {
+		return fmt.Errorf("invalid move %q / %q", uci, san)
+	}
+	return nil
+}
+
+// Limits of a player book.
+const (
+	MaxBookMoves = 200000
+	MaxBookPlies = 200
+)
+
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,30}$`)
+
+// ValidBook checks a player book built by the frontend.
+func ValidBook(b store.PlayerBook, moves []store.BookMove) error {
+	switch {
+	case b.Source != "lichess" && b.Source != "chesscom":
+		return errors.New("source must be lichess or chesscom")
+	case !usernamePattern.MatchString(b.Username):
+		return errors.New("invalid username")
+	case !ValidColor(b.Color):
+		return errors.New("color must be white or black")
+	case b.Games < 1:
+		return errors.New("a book needs at least one game")
+	case b.MaxPlies < 1 || b.MaxPlies > MaxBookPlies:
+		return fmt.Errorf("depth must be 1 to %d plies", MaxBookPlies)
+	case len(b.Speeds) > 100 || strings.ContainsAny(b.Speeds, "\r\n"):
+		return errors.New("invalid time controls")
+	case len(moves) > MaxBookMoves:
+		return fmt.Errorf("at most %d moves", MaxBookMoves)
+	}
+	for i, m := range moves {
+		if err := validMove(m.FromKey, m.ToKey, m.UCI, m.SAN); err != nil {
+			return fmt.Errorf("move %d: %w", i, err)
+		}
+		if m.Games < 1 || m.Wins < 0 || m.Draws < 0 || m.Losses < 0 || m.Wins+m.Draws+m.Losses > m.Games {
+			return fmt.Errorf("move %d: inconsistent counts", i)
+		}
 	}
 	return nil
 }

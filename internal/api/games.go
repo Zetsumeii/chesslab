@@ -150,17 +150,9 @@ func (s *Server) importGames(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "source must be lichess or chesscom")
 		return
 	}
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, games)
-	case errors.Is(err, importer.ErrInvalidUser):
-		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, importer.ErrUserNotFound):
-		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, importer.ErrRateLimited):
-		writeError(w, http.StatusTooManyRequests, err.Error())
-	default:
-		s.log.Warn("import games", "err", err)
-		writeError(w, http.StatusBadGateway, err.Error())
+	if err != nil {
+		writeImportError(w, s, err)
+		return
 	}
+	writeJSON(w, http.StatusOK, games)
 }

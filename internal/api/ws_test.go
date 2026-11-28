@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -256,6 +257,97 @@ func (fakeImporter) Lichess(_ context.Context, user string, limit int) ([]import
 
 func (fakeImporter) ChessCom(context.Context, string, int) ([]importer.Summary, error) {
 	return nil, importer.ErrRateLimited
+}
+
+// StreamLichess: "ghost" doesn't exist, "flaky" fails after 2 games, others
+// get min(max, 3) games; the query is echoed in the game ids.
+func (fakeImporter) StreamLichess(_ context.Context, q importer.Query, emit func(importer.Summary) error) error {
+	switch {
+	case q.Color == "green":
+		return errors.New("invalid color \"green\"")
+	case q.User == "ghost":
+		return importer.ErrUserNotFound
+	}
+	for i := 0; i < min(q.Max, 3); i++ {
+		if q.User == "flaky" && i == 2 {
+			return errors.New("upstream broke")
+		}
+		if err := emit(importer.Summary{Source: "lichess", ID: fmt.Sprintf("%s-%s-%s-%d", q.User, q.Color, strings.Join(q.Speeds, "+"), i), PGN: "1. e4 *"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (fakeImporter) StreamChessCom(context.Context, importer.Query, func(importer.Summary) error) error {
+	return nil // no game
+}
+
+// readStream GETs an NDJSON stream and returns its lines.
+func readStream(t *testing.T, url string, wantStatus int) []map[string]any {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("GET %s: status %d, want %d", url, resp.StatusCode, wantStatus)
+	}
+	var out []map[string]any
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			break
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestStreamGames(t *testing.T) {
+	srv := newTestServer(t)
+	lines := readStream(t, srv.URL+"/api/import/lichess/alice/stream?max=10&color=black&speeds=blitz,rapid", http.StatusOK)
+	if len(lines) != 3 || lines[0]["id"] != "alice-black-blitz+rapid-0" {
+		t.Errorf("lines = %v", lines)
+	}
+	if lines := readStream(t, srv.URL+"/api/import/chesscom/alice/stream", http.StatusOK); len(lines) != 0 {
+		t.Errorf("empty stream = %v", lines)
+	}
+	readStream(t, srv.URL+"/api/import/lichess/ghost/stream", http.StatusNotFound)
+	readStream(t, srv.URL+"/api/import/lichess/alice/stream?color=green", http.StatusBadRequest)
+	readStream(t, srv.URL+"/api/import/lichess/alice/stream?max=x", http.StatusBadRequest)
+	readStream(t, srv.URL+"/api/import/fics/alice/stream", http.StatusNotFound)
+	// A failure after some games ends the stream with an error line.
+	lines = readStream(t, srv.URL+"/api/import/lichess/flaky/stream", http.StatusOK)
+	if len(lines) != 3 || lines[2]["error"] != "upstream broke" {
+		t.Errorf("flaky stream = %v", lines)
+	}
+}
+
+func TestPlayerBookAPI(t *testing.T) {
+	srv := newTestServer(t)
+	body := fmt.Sprintf(`{"source":"lichess","username":"alice","color":"black","games":12,"max_plies":30,"speeds":"blitz",
+		"moves":[{"from_key":%q,"uci":"e2e4","san":"e4","to_key":%q,"games":12,"wins":5,"draws":3,"losses":4}]}`, keyStart, keyE4)
+	var created struct{ ID int64 }
+	doJSON(t, http.MethodPost, srv.URL+"/api/player-books", body, http.StatusOK, &created)
+	doJSON(t, http.MethodPost, srv.URL+"/api/player-books", strings.Replace(body, `"wins":5`, `"wins":50`, 1), http.StatusBadRequest, nil)
+	doJSON(t, http.MethodPost, srv.URL+"/api/player-books", strings.Replace(body, `"black"`, `"red"`, 1), http.StatusBadRequest, nil)
+
+	var books []map[string]any
+	doJSON(t, http.MethodGet, srv.URL+"/api/player-books", "", http.StatusOK, &books)
+	if len(books) != 1 || books[0]["username"] != "alice" || books[0]["color"] != "black" || books[0]["move_count"] != float64(1) {
+		t.Errorf("books = %v", books)
+	}
+	base := fmt.Sprintf("%s/api/player-books/%d", srv.URL, created.ID)
+	var moves []map[string]any
+	doJSON(t, http.MethodGet, base+"/moves", "", http.StatusOK, &moves)
+	if len(moves) != 1 || moves[0]["games"] != float64(12) || moves[0]["losses"] != float64(4) {
+		t.Errorf("moves = %v", moves)
+	}
+	doJSON(t, http.MethodDelete, base, "", http.StatusNoContent, nil)
+	doJSON(t, http.MethodGet, base+"/moves", "", http.StatusNotFound, nil)
 }
 
 func TestImport(t *testing.T) {
