@@ -22,6 +22,7 @@ type RepertoireDB interface {
 	AddRepertoireMoves(ctx context.Context, id int64, moves []store.RepMove) (int, error)
 	SetRepertoireMain(ctx context.Context, id int64, fromKey, uci string) error
 	SetRepertoireComment(ctx context.Context, id int64, fromKey, uci, comment string) error
+	SetRepertoireNAGs(ctx context.Context, id int64, fromKey, uci string, nags []int) error
 	DeleteRepertoireMoves(ctx context.Context, id int64, plan func([]store.RepMove) []store.RepMove) (int, error)
 }
 
@@ -32,6 +33,7 @@ type moveRef struct {
 	FromKey string `json:"from_key"`
 	UCI     string `json:"uci"`
 	Comment string `json:"comment"`
+	NAGs    []int  `json:"nags"`
 }
 
 func repID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -202,6 +204,25 @@ func (s *Server) setRepertoireComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.repErr(w, s.db.SetRepertoireComment(r.Context(), id, in.FromKey, in.UCI, in.Comment), "set comment") {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) setRepertoireNAGs(w http.ResponseWriter, r *http.Request) {
+	id, ok := repID(w, r)
+	if !ok {
+		return
+	}
+	var in moveRef
+	if !decodeJSON(w, r, &in, maxBody) {
+		return
+	}
+	if err := repertoire.ValidNAGs(in.NAGs); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.repErr(w, s.db.SetRepertoireNAGs(r.Context(), id, in.FromKey, in.UCI, in.NAGs), "set NAGs") {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

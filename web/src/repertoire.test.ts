@@ -18,6 +18,16 @@ describe('movesFromPgn', () => {
     expect(new Set(moves.filter((m) => m.uci === 'd2d4').map((m) => m.from_key)).size).toBe(2);
   });
 
+  it('keeps PGN symbols', () => {
+    const { moves } = movesFromPgn('1. e4! e5?! (1... c5 $14) 2. Nf3 *');
+    expect(moves.map((m) => [m.san, m.nags])).toEqual([
+      ['e4', [1]],
+      ['e5', [6]],
+      ['Nf3', undefined],
+      ['c5', [14]],
+    ]);
+  });
+
   it('merges transpositions into the same positions', () => {
     const { moves, games } = movesFromPgn('1. Nf3 d5 2. d4 (2. g3) *\n\n1. d4 d5 2. Nf3 *');
     expect(games).toBe(2);
@@ -74,7 +84,7 @@ describe('RepertoireBook', () => {
 
   it('draws the main move on top', () => {
     const m = (uci: string, main: boolean, user: boolean): RepMove => ({
-      from_key: START, uci, san: uci, to_key: 'x', comment: '', is_main: main, is_user_move: user, created_at: 0,
+      from_key: START, uci, san: uci, to_key: 'x', comment: '', nags: [], is_main: main, is_user_move: user, created_at: 0,
     });
     const shapes = repertoireShapes([m('e2e4', true, true), m('d2d4', false, true), m('g1f3', false, false)]);
     expect(shapes.map((s) => s.brush)).toEqual(['rep-opp', 'rep-alt', 'rep-main']);

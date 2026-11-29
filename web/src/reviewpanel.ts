@@ -3,7 +3,8 @@ import type { Key } from '@lichess-org/chessground/types';
 import type { Role, SquareName } from 'chessops';
 import { api } from './api';
 import { describeUci } from './format';
-import { Game } from './game';
+import { Game, positionKey } from './game';
+import { annotation } from './nags';
 import { type BookMove, type PlayerBookMeta, PlayerBookView, bookWeights } from './playerbook';
 import type { MoveProb } from './protocol';
 import { type RepMove, type RepertoireBook, keyToFen } from './repertoire';
@@ -65,6 +66,8 @@ export class ReviewPanel {
   private readonly progress = h('p', 'review-progress');
   private readonly bar = h('progress');
   private readonly message = h('p', 'review-msg');
+  /** Symbols and comment of the last annotated move played in the card. */
+  private readonly note = h('p', 'review-note');
   private readonly hintBtn = h('button', '', 'Show answer');
   private readonly againBtn = h('button', '', 'Review again');
   private session: ReviewSession | undefined;
@@ -93,7 +96,21 @@ export class ReviewPanel {
     });
     const buttons = h('div', 'review-buttons');
     buttons.append(this.hintBtn, this.againBtn, stop);
-    this.el.append(this.title, this.progress, this.bar, this.message, buttons);
+    this.note.hidden = true;
+    this.el.append(this.title, this.progress, this.bar, this.message, this.note, buttons);
+  }
+
+  /** Shows a move's annotation; a move without one leaves the current note. */
+  private setNote(m: RepMove | undefined): void {
+    const text = m ? annotation(m) : '';
+    if (!text) return;
+    this.note.textContent = text;
+    this.note.hidden = false;
+  }
+
+  private clearNote(): void {
+    this.note.textContent = '';
+    this.note.hidden = true;
   }
 
   get active(): boolean {
@@ -109,6 +126,7 @@ export class ReviewPanel {
     this.odds = new Map();
     this.oddsError = '';
     this.oppBook = undefined;
+    this.clearNote();
     const opponent = mode === 'lines' ? options.opponent : undefined;
     const sessionOpts: ConstructorParameters<typeof ReviewSession>[3] = {};
     if (options.schedule) sessionOpts.schedule = options.schedule;
@@ -211,7 +229,10 @@ export class ReviewPanel {
   /** Sets up the board for a card, animating the opponent's move. */
   private show(card: Card): void {
     if (card.fresh) {
-      this.game = new Game(keyToFen(card.parent ? card.parent.from_key : card.key));
+      const start = card.parent ? card.parent.from_key : card.key;
+      // The note belongs to the line on the board: keep it unless the board jumps.
+      if (positionKey(this.game.fen()) !== start) this.clearNote();
+      this.game = new Game(keyToFen(start));
       this.cb.showGame(this.game, false);
     }
     this.message.textContent = card.parent ? `${card.parent.san}…` : 'Your move.';
@@ -226,6 +247,7 @@ export class ReviewPanel {
       playUci(this.game, parent.uci);
       this.cb.showGame(this.game, true);
       this.message.textContent = `${parent.san}. Your move.`;
+      this.setNote(parent);
       this.state = 'answer';
     }, OPPONENT_DELAY);
   }
@@ -250,6 +272,7 @@ export class ReviewPanel {
       this.cb.showGame(this.game, false);
       this.showExpected(res.expected.uci);
       this.message.textContent = `✗ ${ply.san} is not in your repertoire. Expected ${res.expected.san}: play it to continue.`;
+      this.setNote(res.expected);
       this.state = 'retry';
       this.renderProgress();
       return;
@@ -258,6 +281,7 @@ export class ReviewPanel {
     this.cb.setShapes([]);
     const prefix = this.state === 'retry' ? '' : '✓ ';
     this.message.textContent = res.alternative ? `${prefix}${ply.san} is in your repertoire, but your main move is ${res.expected.san}.` : `${prefix}${ply.san}`;
+    this.setNote(this.book?.movesFrom(card.key).find((m) => m.uci === ply.uci));
     s.accept(ply.uci);
     this.state = 'waiting';
     this.renderProgress();
@@ -273,6 +297,7 @@ export class ReviewPanel {
     if (res.first) this.cb.record(card.key, false, '');
     this.showExpected(res.expected.uci);
     this.message.textContent = `Expected ${res.expected.san}: play it to continue.`;
+    this.setNote(res.expected);
     this.state = 'retry';
     this.renderProgress();
   }

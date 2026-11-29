@@ -24,10 +24,13 @@ export interface RepMoveIn {
   san: string;
   to_key: string;
   comment?: string;
+  /** PGN symbols (NAGs), e.g. 1 = "!", 14 = "⩲". */
+  nags?: number[];
 }
 
 export interface RepMove extends RepMoveIn {
   comment: string;
+  nags: number[];
   is_user_move: boolean;
   is_main: boolean;
   created_at: number;
@@ -129,7 +132,7 @@ export class RepertoireBook {
       if (this.has(m.from_key, m.uci)) return;
       const user = isTurnOf(m.from_key, this.rep.color);
       const hasMain = this.byFrom.get(m.from_key)?.some((x) => x.is_main) ?? false;
-      this.insert({ ...m, comment: m.comment ?? '', is_user_move: user, is_main: user && !hasMain, created_at: now + i });
+      this.insert({ ...m, comment: m.comment ?? '', nags: m.nags ?? [], is_user_move: user, is_main: user && !hasMain, created_at: now + i });
     });
   }
 
@@ -140,6 +143,11 @@ export class RepertoireBook {
   setCommentLocal(key: string, uci: string, comment: string): void {
     const m = this.byFrom.get(key)?.find((x) => x.uci === uci);
     if (m) m.comment = comment;
+  }
+
+  setNagsLocal(key: string, uci: string, nags: number[]): void {
+    const m = this.byFrom.get(key)?.find((x) => x.uci === uci);
+    if (m) m.nags = nags;
   }
 }
 
@@ -162,7 +170,7 @@ export interface PgnImport {
 
 /**
  * Walks every game of a PGN, variations included, and returns the moves
- * (deduplicated by position and move) with their comments. Mainlines come
+ * (deduplicated by position and move) with their comments and symbols. Mainlines come
  * first, so the game's own choices become the main moves.
  */
 export function movesFromPgn(text: string): PgnImport {
@@ -188,8 +196,12 @@ export function movesFromPgn(text: string): PgnImport {
       const id = `${from}|${uci}`;
       if (!seen.has(id)) {
         seen.add(id);
+        const m: RepMoveIn = { from_key: from, uci, san, to_key: to };
         const comment = (child.data.comments ?? []).join(' ').trim().slice(0, 2000);
-        out.push(comment ? { from_key: from, uci, san, to_key: to, comment } : { from_key: from, uci, san, to_key: to });
+        if (comment) m.comment = comment;
+        const nags = [...new Set(child.data.nags ?? [])].filter((n) => n >= 1 && n <= 255).slice(0, 8);
+        if (nags.length) m.nags = nags;
+        out.push(m);
       }
       walk(child, next, depth + 1);
     }

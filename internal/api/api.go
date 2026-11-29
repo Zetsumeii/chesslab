@@ -97,6 +97,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/repertoires/{id}/moves/delete", s.deleteRepertoireBranch)
 	mux.HandleFunc("PUT /api/repertoires/{id}/moves/main", s.setRepertoireMain)
 	mux.HandleFunc("PUT /api/repertoires/{id}/moves/comment", s.setRepertoireComment)
+	mux.HandleFunc("PUT /api/repertoires/{id}/moves/nags", s.setRepertoireNAGs)
 	mux.HandleFunc("POST /api/repertoires/{id}/reviews", s.recordReview)
 	mux.HandleFunc("GET /api/repertoires/{id}/stats", s.reviewStats)
 	mux.HandleFunc("GET /ws", s.ws)

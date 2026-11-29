@@ -4,6 +4,7 @@ import type { ReviewStat } from './protocol';
 import type { ReviewMode } from './review';
 import { formDialog } from './dialogs';
 import { positionKey } from './game';
+import { NAG_GROUPS, formatNags, toggleNag } from './nags';
 import {
   type Color,
   type RepMove,
@@ -66,6 +67,8 @@ export class RepertoirePanel {
   private repertoires: Repertoire[] = [];
   private book: RepertoireBook | undefined;
   private key = '';
+  /** The move whose symbol picker is open ("from_key|uci"). */
+  private picking = '';
 
   constructor(private readonly cb: RepPanelCallbacks) {
     this.editToggle.type = 'checkbox';
@@ -217,7 +220,9 @@ export class RepertoirePanel {
 
   /** Shows the repertoire moves for a new board position. */
   setPosition(fen: string): void {
-    this.key = positionKey(fen);
+    const key = positionKey(fen);
+    if (key !== this.key) this.picking = '';
+    this.key = key;
     this.render();
   }
 
@@ -293,7 +298,7 @@ export class RepertoirePanel {
 
   private renderMove(m: RepMove): HTMLLIElement {
     const li = h('li', m.is_main ? 'main' : m.is_user_move ? 'alt' : 'opp');
-    const san = h('button', 'san', m.san);
+    const san = h('button', 'san', m.san + formatNags(m.nags));
     san.title = 'Play this move';
     san.addEventListener('click', () => this.cb.onPlay(m.uci));
     li.append(san);
@@ -305,14 +310,62 @@ export class RepertoirePanel {
       li.append(star);
     }
     const comment = h('span', 'comment', m.comment);
+    comment.title = m.comment;
+    const id = `${m.from_key}|${m.uci}`;
+    const symbols = h('button', 'icon nag-btn', '!?');
+    symbols.title = 'Symbols (!, ?, ⩲, …)';
+    symbols.classList.toggle('active', this.picking === id);
+    symbols.addEventListener('click', () => {
+      this.picking = this.picking === id ? '' : id;
+      this.render();
+    });
     const edit = h('button', 'icon', '✎');
     edit.title = 'Comment';
     edit.addEventListener('click', () => void this.comment(m));
     const del = h('button', 'icon', '✕');
     del.title = 'Delete this move and the lines that only it leads to';
     del.addEventListener('click', () => void this.deleteBranch(m));
-    li.append(comment, edit, del);
+    li.append(comment, symbols, edit, del);
+    if (this.picking === id) li.append(this.renderPicker(m));
     return li;
+  }
+
+  /** Symbol buttons for a move, one row per group; each click saves at once. */
+  private renderPicker(m: RepMove): HTMLElement {
+    const box = h('div', 'nag-picker');
+    for (const group of NAG_GROUPS) {
+      const row = h('div', 'nag-row');
+      for (const item of group.items) {
+        const b = h('button', m.nags.includes(item.nag) ? 'active' : '', item.glyph);
+        b.title = item.title;
+        b.dataset.nag = String(item.nag);
+        b.addEventListener('click', () => void this.setNags(m, toggleNag(m.nags, item.nag), item.nag));
+        row.append(b);
+      }
+      box.append(row);
+    }
+    box.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      this.picking = '';
+      this.render();
+    });
+    return box;
+  }
+
+  private async setNags(m: RepMove, nags: number[], clicked: number): Promise<void> {
+    const book = this.book;
+    if (!book) return;
+    try {
+      await api('PUT', `/api/repertoires/${book.rep.id}/moves/nags`, { from_key: m.from_key, uci: m.uci, nags });
+      book.setNagsLocal(m.from_key, m.uci, nags);
+      this.message.textContent = '';
+    } catch (e) {
+      this.message.textContent = errorText(e);
+    }
+    this.render();
+    // Keep the keyboard focus in the picker (render replaced the buttons).
+    this.list.querySelector<HTMLButtonElement>(`.nag-picker button[data-nag="${clicked}"]`)?.focus();
   }
 
   private async setMain(m: RepMove): Promise<void> {

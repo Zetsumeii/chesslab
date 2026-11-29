@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Zetsumeii/chesslab/internal/analysis"
@@ -59,8 +60,11 @@ func Prepare(color string, moves []store.RepMove) ([]store.RepMove, error) {
 		if err := ValidComment(m.Comment); err != nil {
 			return nil, fmt.Errorf("move %d: %w", i, err)
 		}
+		if err := ValidNAGs(m.NAGs); err != nil {
+			return nil, fmt.Errorf("move %d: %w", i, err)
+		}
 		out[i] = store.RepMove{
-			FromKey: m.FromKey, UCI: m.UCI, SAN: m.SAN, ToKey: m.ToKey, Comment: m.Comment,
+			FromKey: m.FromKey, UCI: m.UCI, SAN: m.SAN, ToKey: m.ToKey, Comment: m.Comment, NAGs: m.NAGs,
 			IsUserMove: side == color[0], // 'w' / 'b'
 		}
 	}
@@ -71,6 +75,26 @@ func Prepare(color string, moves []store.RepMove) ([]store.RepMove, error) {
 func ValidComment(c string) error {
 	if len(c) > 2000 {
 		return errors.New("comment too long (max 2000 characters)")
+	}
+	return nil
+}
+
+// MaxNAGs bounds how many PGN symbols one move may have.
+const MaxNAGs = 8
+
+// ValidNAGs checks a move's PGN symbols: at most MaxNAGs, each 1-255, no
+// duplicates.
+func ValidNAGs(nags []int) error {
+	if len(nags) > MaxNAGs {
+		return fmt.Errorf("too many symbols (max %d)", MaxNAGs)
+	}
+	for i, n := range nags {
+		if n < 1 || n > 255 {
+			return fmt.Errorf("invalid symbol $%d", n)
+		}
+		if slices.Contains(nags[:i], n) {
+			return fmt.Errorf("duplicate symbol $%d", n)
+		}
 	}
 	return nil
 }

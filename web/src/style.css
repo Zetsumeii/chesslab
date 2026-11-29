@@ -817,6 +817,45 @@ dialog.games {
   border-left-color: #8fb0ea;
 }
 
+.rep-moves li {
+  flex-wrap: wrap;
+}
+
+.rep-moves button.nag-btn {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rep-moves button.nag-btn.active {
+  color: var(--accent);
+}
+
+.nag-picker {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 0 6px 10px;
+}
+
+.nag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.nag-row button {
+  min-width: 30px;
+  padding: 1px 6px;
+  font-size: 13px;
+}
+
+.nag-row button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
 .rep-moves .comment {
   flex: 1;
   color: var(--muted);
@@ -878,6 +917,14 @@ body.reviewing .evalbar {
   margin: 0;
   min-height: 2.8em;
   font-size: 15px;
+}
+
+.review-note {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--accent);
+  font-size: 14px;
+  white-space: pre-wrap;
 }
 
 .review-buttons {

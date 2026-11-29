@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,7 +28,28 @@ type RepMove struct {
 	IsUserMove bool   `json:"is_user_move"`
 	IsMain     bool   `json:"is_main"`
 	Comment    string `json:"comment"`
+	NAGs       []int  `json:"nags"` // PGN symbols, e.g. 1 = !, 14 = ⩲; never nil when read
 	CreatedAt  int64  `json:"created_at"`
+}
+
+// encodeNAGs stores NAGs as space-separated numbers.
+func encodeNAGs(nags []int) string {
+	parts := make([]string, len(nags))
+	for i, n := range nags {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, " ")
+}
+
+// decodeNAGs reads what encodeNAGs wrote, skipping anything malformed.
+func decodeNAGs(s string) []int {
+	out := []int{}
+	for _, f := range strings.Fields(s) {
+		if n, err := strconv.Atoi(f); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Repertoires lists repertoires with their move counts.
@@ -109,7 +132,7 @@ type querier interface {
 
 func queryMoves(ctx context.Context, q querier, id int64) ([]RepMove, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT from_key, uci, san, to_key, is_user_move, is_main, comment, created_at
+		SELECT from_key, uci, san, to_key, is_user_move, is_main, comment, nags, created_at
 		FROM repertoire_moves WHERE repertoire_id = ? ORDER BY from_key, created_at, uci`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list repertoire moves: %w", err)
@@ -118,9 +141,11 @@ func queryMoves(ctx context.Context, q querier, id int64) ([]RepMove, error) {
 	out := []RepMove{}
 	for rows.Next() {
 		var m RepMove
-		if err := rows.Scan(&m.FromKey, &m.UCI, &m.SAN, &m.ToKey, &m.IsUserMove, &m.IsMain, &m.Comment, &m.CreatedAt); err != nil {
+		var nags string
+		if err := rows.Scan(&m.FromKey, &m.UCI, &m.SAN, &m.ToKey, &m.IsUserMove, &m.IsMain, &m.Comment, &nags, &m.CreatedAt); err != nil {
 			return nil, fmt.Errorf("list repertoire moves: %w", err)
 		}
+		m.NAGs = decodeNAGs(nags)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -128,7 +153,8 @@ func queryMoves(ctx context.Context, q querier, id int64) ([]RepMove, error) {
 
 // AddRepertoireMoves inserts moves, skipping those already present (same
 // position and move). A user move becomes the main one if its position
-// has no main move yet. Returns how many moves were added.
+// has no main move yet. An existing move keeps its comment and NAGs, but
+// gets the new NAGs if it has none. Returns how many moves were added.
 func (s *Store) AddRepertoireMoves(ctx context.Context, id int64, moves []RepMove) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -144,25 +170,38 @@ func (s *Store) AddRepertoireMoves(ctx context.Context, id int64, moves []RepMov
 		return 0, ErrNotFound
 	}
 	insert, err := tx.PrepareContext(ctx, `
-		INSERT INTO repertoire_moves (repertoire_id, from_key, uci, san, to_key, is_user_move, is_main, comment, created_at)
+		INSERT INTO repertoire_moves (repertoire_id, from_key, uci, san, to_key, is_user_move, is_main, comment, nags, created_at)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6,
 		        ?6 AND NOT EXISTS (SELECT 1 FROM repertoire_moves
 		                           WHERE repertoire_id = ?1 AND from_key = ?2 AND is_main = 1),
-		        ?7, ?8)
+		        ?7, ?8, ?9)
 		ON CONFLICT (repertoire_id, from_key, uci) DO NOTHING`)
 	if err != nil {
 		return 0, fmt.Errorf("add repertoire moves: %w", err)
 	}
 	defer insert.Close()
+	fill, err := tx.PrepareContext(ctx, `
+		UPDATE repertoire_moves SET nags = ?4
+		WHERE repertoire_id = ?1 AND from_key = ?2 AND uci = ?3 AND nags = ''`)
+	if err != nil {
+		return 0, fmt.Errorf("add repertoire moves: %w", err)
+	}
+	defer fill.Close()
 	now := time.Now().UnixMilli() // ms: keeps the insertion order of a batch mostly stable
 	added := 0
 	for i, m := range moves {
-		res, err := insert.ExecContext(ctx, id, m.FromKey, m.UCI, m.SAN, m.ToKey, m.IsUserMove, m.Comment, now+int64(i))
+		nags := encodeNAGs(m.NAGs)
+		res, err := insert.ExecContext(ctx, id, m.FromKey, m.UCI, m.SAN, m.ToKey, m.IsUserMove, m.Comment, nags, now+int64(i))
 		if err != nil {
 			return 0, fmt.Errorf("add repertoire move %s: %w", m.UCI, err)
 		}
 		n, _ := res.RowsAffected()
 		added += int(n)
+		if n == 0 && nags != "" {
+			if _, err := fill.ExecContext(ctx, id, m.FromKey, m.UCI, nags); err != nil {
+				return 0, fmt.Errorf("add repertoire move %s: %w", m.UCI, err)
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("add repertoire moves: %w", err)
@@ -205,6 +244,13 @@ func (s *Store) SetRepertoireComment(ctx context.Context, id int64, fromKey, uci
 	return s.execOne(ctx, "set comment", `
 		UPDATE repertoire_moves SET comment = ? WHERE repertoire_id = ? AND from_key = ? AND uci = ?`,
 		comment, id, fromKey, uci)
+}
+
+// SetRepertoireNAGs sets a move's NAGs (nil clears them).
+func (s *Store) SetRepertoireNAGs(ctx context.Context, id int64, fromKey, uci string, nags []int) error {
+	return s.execOne(ctx, "set NAGs", `
+		UPDATE repertoire_moves SET nags = ? WHERE repertoire_id = ? AND from_key = ? AND uci = ?`,
+		encodeNAGs(nags), id, fromKey, uci)
 }
 
 // DeleteRepertoireMoves deletes the moves chosen by plan, which receives

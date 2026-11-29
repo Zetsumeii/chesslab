@@ -39,6 +39,11 @@ Early development. Working today:
   lists the repertoire moves from the current position (your main move, alternatives, prepared
   replies) with arrows on the board; mark a main move, comment moves, or delete a branch (lines
   still reachable through a transposition are kept). Engine analysis keeps working while you build.
+- **Annotations**: besides comments (✎), moves take the usual symbols (the `!?` button): move
+  quality (! ? !! ?? !? ?! □), assessment (= ∞ ⩲ ⩱ ± ∓ +− −+) and a few others (N novelty,
+  ↑ initiative, → attack, ⇆ counterplay, ⨀ zugzwang). Symbols and comments in imported PGNs are
+  kept (an import never overwrites symbols you set). Reviews show them: an opponent move's note
+  as it is played, yours only once you've played it (or after a miss).
 
 - **Repertoire review** (from the Repertoire tab), optionally restricted to the part after the
   current position:

@@ -71,6 +71,23 @@ func TestRepertoireAPI(t *testing.T) {
 	doJSON(t, http.MethodPut, base+"/moves/main", ref("e2e4", keyStart), http.StatusBadRequest, nil) // opponent move
 	doJSON(t, http.MethodPut, base+"/moves/main", ref("a2a3", keyStart), http.StatusNotFound, nil)
 	doJSON(t, http.MethodPut, base+"/moves/comment", fmt.Sprintf(`{"from_key":%q,"uci":"e7e5","comment":"Open game"}`, keyE4), http.StatusNoContent, nil)
+	doJSON(t, http.MethodPut, base+"/moves/nags", fmt.Sprintf(`{"from_key":%q,"uci":"e7e5","nags":[5,14]}`, keyE4), http.StatusNoContent, nil)
+	doJSON(t, http.MethodPut, base+"/moves/nags", fmt.Sprintf(`{"from_key":%q,"uci":"e7e5","nags":[300]}`, keyE4), http.StatusBadRequest, nil)
+	doJSON(t, http.MethodPut, base+"/moves/nags", fmt.Sprintf(`{"from_key":%q,"uci":"a7a6","nags":[1]}`, keyE4), http.StatusNotFound, nil)
+	var annotated []struct {
+		UCI  string `json:"uci"`
+		NAGs []int  `json:"nags"`
+	}
+	doJSON(t, http.MethodGet, base+"/moves", "", http.StatusOK, &annotated)
+	for _, m := range annotated {
+		want := "[]"
+		if m.UCI == "e7e5" {
+			want = "[5 14]"
+		}
+		if m.NAGs == nil || fmt.Sprint(m.NAGs) != want {
+			t.Errorf("%s NAGs = %#v, want %s", m.UCI, m.NAGs, want)
+		}
+	}
 
 	// Reviews: only positions where the user (Black) has a move.
 	var st struct {

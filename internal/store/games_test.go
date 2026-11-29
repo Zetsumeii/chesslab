@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -154,6 +155,52 @@ func TestRepertoires(t *testing.T) {
 	}
 	if err := s.SetRepertoireComment(ctx, id, "A", "zzzz", "x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("comment on missing move: err = %v", err)
+	}
+
+	// NAGs: set, kept by a re-import, filled by one when empty.
+	nagsOf := func(uci string) []int {
+		all, err := s.RepertoireMoves(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range all {
+			if m.UCI == uci {
+				return m.NAGs
+			}
+		}
+		t.Fatalf("no move %s", uci)
+		return nil
+	}
+	if got := nagsOf("e2e4"); got == nil || len(got) != 0 {
+		t.Errorf("default NAGs = %#v, want empty non-nil", got)
+	}
+	if err := s.SetRepertoireNAGs(ctx, id, "A", "c7c5", []int{1, 14}); err != nil {
+		t.Fatal(err)
+	}
+	if got := nagsOf("c7c5"); !slices.Equal(got, []int{1, 14}) {
+		t.Errorf("NAGs = %v, want [1 14]", got)
+	}
+	reimport := []RepMove{
+		{FromKey: "A", UCI: "c7c5", SAN: "c5", ToKey: "B", IsUserMove: true, NAGs: []int{3}},
+		{FromKey: "S", UCI: "e2e4", SAN: "e4", ToKey: "A", NAGs: []int{5}},
+	}
+	if n, err := s.AddRepertoireMoves(ctx, id, reimport); err != nil || n != 0 {
+		t.Fatalf("re-import: added %d, %v", n, err)
+	}
+	if got := nagsOf("c7c5"); !slices.Equal(got, []int{1, 14}) {
+		t.Errorf("re-import overwrote NAGs: %v", got)
+	}
+	if got := nagsOf("e2e4"); !slices.Equal(got, []int{5}) {
+		t.Errorf("re-import didn't fill empty NAGs: %v", got)
+	}
+	if err := s.SetRepertoireNAGs(ctx, id, "A", "c7c5", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := nagsOf("c7c5"); len(got) != 0 {
+		t.Errorf("cleared NAGs = %v", got)
+	}
+	if err := s.SetRepertoireNAGs(ctx, id, "A", "zzzz", []int{1}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("NAGs on missing move: err = %v", err)
 	}
 
 	// Deleting the main move promotes the remaining one.
