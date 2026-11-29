@@ -839,10 +839,14 @@ body.reviewing #engines,
 body.reviewing .game-panel,
 body.reviewing .controls,
 body.reviewing #game-info,
-body.reviewing .evalbar,
 body.reviewing .graph-wrap,
 body.reviewing .fen {
   display: none;
+}
+
+/* Hidden but keeping its space, so the board doesn't move. */
+body.reviewing .evalbar {
+  visibility: hidden;
 }
 
 .review-panel {

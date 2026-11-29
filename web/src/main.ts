@@ -84,6 +84,14 @@ const cg = Chessground(ui.board, {
 
 for (const b of REP_BRUSHES) cg.state.drawable.brushes[b.key] = b;
 
+// Chessground caches the board's position on the page and only refreshes
+// it on scroll and window resize. When the layout moves the board
+// otherwise, clicks near a square's edge would hit the neighbouring square:
+// refresh it before every click or touch (one measurement, negligible).
+const refreshBounds = () => cg.state.dom.bounds.clear();
+ui.board.addEventListener('mousedown', refreshBounds, { capture: true });
+ui.board.addEventListener('touchstart', refreshBounds, { capture: true, passive: true });
+
 const graph = new EvalGraph((position) => {
   if (game.divergence !== -1) game.backToMainline();
   game.goTo(position);
