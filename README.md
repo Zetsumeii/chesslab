@@ -112,6 +112,22 @@ make build
 ./bin/chesslab                       # open http://127.0.0.1:8080
 ```
 
+### With Nix
+
+The repository is a flake (on NixOS or with Nix and flakes enabled):
+
+```sh
+cp config.example.toml config.toml   # then edit engine paths
+nix run                              # build and start; open http://127.0.0.1:8080
+nix build                            # or just build: ./result/bin/chesslab
+nix develop                          # shell with Go, Node.js and make, for `make dev` / `make test`
+nix flake check                      # run the Go tests
+```
+
+The flake pins the dependencies by hash. After changing `go.mod`/`go.sum` or
+`web/package-lock.json`, update `vendorHash` or `npmDepsHash` in `flake.nix` (the build error prints
+the new value).
+
 `bin/chesslab` is self-contained: the frontend is embedded in it. It reads `config.toml` from the
 current directory (or the file given with `-config path/to/config.toml`) and creates the SQLite
 database (`chesslab.db` by default) on first run. If there is no `config.toml`, it starts with the
